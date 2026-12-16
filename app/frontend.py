@@ -1,7 +1,6 @@
 # antifraud_proto/app.py
 from __future__ import annotations
 
-import os
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
@@ -12,9 +11,11 @@ from neo4j.graph import Node, Relationship
 from pydantic import BaseModel, Field
 from starlette.requests import Request
 
-MEMGRAPH_URI = os.getenv("MEMGRAPH_URL", "bolt://localhost:7687")
-MEMGRAPH_USER = os.getenv("MEMGRAPH_USERNAME", "")
-MEMGRAPH_PASSWORD = os.getenv("MEMGRAPH_PASSWORD", "")
+from app.config import settings
+
+MEMGRAPH_URI = settings.memgraph_url
+MEMGRAPH_USER = settings.memgraph_username
+MEMGRAPH_PASSWORD = settings.memgraph_password
 
 app = FastAPI(title="Anti-Fraud Memgraph Explorer Prototype", version="0.1.0")
 templates = Jinja2Templates(directory="app/templates")

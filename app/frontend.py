@@ -214,14 +214,13 @@ def run_fraud_scenario(scenario: str):
         """
         description = "3-hop circular transfer loops (Account -> Account -> Account -> Account)"
     elif scenario == "high-risk-clearing":
-        # Fraud assessments linked to transactions, clearing records, batches, and banks
+        # Measures linked to accounts, applications, and cases
         cypher = """
-        MATCH p = (fa:FraudAssessment)<-[:HAS_FRAUD_ASSESSMENT]-(tx:Transaction)<-[cr:CLEARS_TRANSACTION]-(rec:ClearingRecord)-[ib:IN_CLEARING_BATCH]->(cb:ClearingBatch)-[sb:SETTLED_BY_BANK]->(bk:Bank)
-        WHERE fa.risk_score >= 0.7 OR tx.status IN ['FLAGGED', 'BLOCKED', 'REVIEW']
-        RETURN p, fa, tx, cr, rec, ib, cb, bk
+        MATCH p = (m:Measure)-[:APPLIED_TO_ACCOUNT]->(a:Account)-[:BELONGS_TO_APPLICATION]->(app:Application)-[:BELONGS_TO_CASE]->(c:Case)
+        RETURN p, m, a, app, c
         LIMIT 100
         """
-        description = "High-risk fraud assessments traced through clearing records, batches, and settling banks"
+        description = "Control measures traced through accounts, applications, and cases"
     elif scenario == "fan-out":
         # High-value or multi-hop outbound transfer fan-out from sender accounts
         cypher = """
@@ -250,31 +249,33 @@ def run_fraud_scenario(scenario: str):
 def inject_fraud_case(payload: InjectFraudRequest):
     cypher = """
     MATCH (s:Account), (r:Account)
-    WHERE (s._gid = $sender_id OR toString(s.id) = $sender_id OR s.account_no = $sender_id)
-      AND (r._gid = $receiver_id OR toString(r.id) = $receiver_id OR r.account_no = $receiver_id)
+    WHERE (s._gid = $sender_id OR toString(s.id) = $sender_id OR s.account_number = $sender_id)
+      AND (r._gid = $receiver_id OR toString(r.id) = $receiver_id OR r.account_number = $receiver_id)
     MERGE (tx:Transaction {_gid: $tx_gid})
     SET tx.id = $tx_id,
-        tx.amount = $amount,
-        tx.currency = $currency,
-        tx.tx_type = 'WIRE',
-        tx.status = 'FLAGGED',
-        tx.ts = '2026-11-20T09:30:00Z'
+        tx.transaction_amount = $amount,
+        tx.trans_currency = $currency,
+        tx.transaction_type = 'WIRE',
+        tx.transaction_status = 'FLAGGED',
+        tx.transaction_date = '2026-11-20',
+        tx.transaction_time = '09:30:00'
     MERGE (s)-[sent:SENT_TRANSACTION {_edge_id: $sent_eid}]->(tx)
     MERGE (tx)-[recv:RECEIVED_TRANSACTION {_edge_id: $recv_eid}]->(r)
     MERGE (s)-[tf:TRANSFERRED_TO {_edge_id: $tf_eid}]->(r)
     SET tf.id = $tx_id,
-        tf.amount = $amount,
-        tf.currency = $currency,
-        tf.ts = '2026-11-20T09:30:00Z',
-        tf.tx_type = 'WIRE',
-        tf.status = 'FLAGGED'
-    MERGE (fa:FraudAssessment {_gid: $fa_gid})
-    SET fa.id = $fa_id,
-        fa.risk_type = $risk_type,
-        fa.risk_score = $risk_score,
-        fa.assessed_at = '2026-11-20T09:30:05Z'
-    MERGE (tx)-[hfa:HAS_FRAUD_ASSESSMENT {_edge_id: $hfa_eid}]->(fa)
-    RETURN s, tx, r, fa, sent, recv, tf, hfa
+        tf.transaction_amount = $amount,
+        tf.trans_currency = $currency,
+        tf.transaction_date = '2026-11-20',
+        tf.transaction_time = '09:30:00',
+        tf.transaction_type = 'WIRE',
+        tf.transaction_status = 'FLAGGED'
+    MERGE (m:Measure {_gid: $m_gid})
+    SET m.id = $m_id,
+        m.measure_type = $risk_type,
+        m.measure_balance = $amount,
+        m.measure_currency = $currency
+    MERGE (m)-[ata:APPLIED_TO_ACCOUNT {_edge_id: $ata_eid}]->(s)
+    RETURN s, tx, r, m, sent, recv, tf, ata
     """
     params = {
         "sender_id": payload.sender_account_id,
@@ -285,19 +286,19 @@ def inject_fraud_case(payload: InjectFraudRequest):
         "currency": payload.currency,
         "risk_type": payload.risk_type,
         "risk_score": payload.risk_score,
-        "fa_id": f"FA-{payload.tx_id}",
-        "fa_gid": f"fa:FA-{payload.tx_id}",
+        "m_id": f"M-{payload.tx_id}",
+        "m_gid": f"measure:M-{payload.tx_id}",
         "sent_eid": f"sent:{payload.tx_id}",
         "recv_eid": f"recv:{payload.tx_id}",
         "tf_eid": f"tf:{payload.tx_id}",
-        "hfa_eid": f"hfa:{payload.tx_id}",
+        "ata_eid": f"ata:{payload.tx_id}",
     }
     try:
         records, graph = _run_cypher(cypher, params)
         if not graph["nodes"]:
             raise HTTPException(
                 status_code=404,
-                detail="Sender or receiver account not found in Memgraph. Check account IDs/account_no.",
+                detail="Sender or receiver account not found in Memgraph. Check account IDs/account_number.",
             )
         return {"injected": len(records) > 0, "graph": graph}
     except HTTPException:

@@ -2,152 +2,317 @@
 migration:
   strategy: deterministic
   mode: automatic
-  source_db_type: postgresql
-  schema: public
+  source_db_type: mysql
+  schema: onto
 
 nodes:
-  - table: banks
-    label: Bank
-    id_column: id
-    unique_constraints:
-      - clearing_code
-    indexes:
-      - id
-      - clearing_code
-      - bic
-    properties:
-      - id
-      - name
-      - clearing_code
-      - bic
-
-  - table: accounts
+  - table: af_account
     label: Account
     id_column: id
     unique_constraints:
-      - [bank_id, account_no]
+      - [source_table, source_unique_id, account_role]
     indexes:
       - id
-      - account_no
-      - acct_type
+      - account_number
+      - card_number
+      - account_role
+      - application_id
+      - subject_id
     properties:
       - id
-      - account_no
-      - acct_type
+      - source_table
+      - source_unique_id
+      - account_class
+      - account_parent_class
+      - account_role
+      - account_number
+      - account_name
+      - account_type
+      - account_status
+      - account_currency
+      - card_number
+      - issuer_bank_id
+      - issuer_bank_name
+      - record_id
+      - partition_date
 
-  # Kept as an audit/enrichment hub for clearing & fraud assessments
-  - table: transactions
+  - table: af_application
+    label: Application
+    id_column: id
+    unique_constraints:
+      - [source_table, source_unique_id]
+    indexes:
+      - id
+      - application_no
+      - application_type
+      - account_id
+      - subject_id
+      - case_id
+    properties:
+      - id
+      - source_table
+      - source_unique_id
+      - application_class
+      - application_parent_class
+      - application_no
+      - application_time
+      - audit_time
+      - application_org_id
+      - application_org_name
+      - application_type
+      - emergency_level
+      - batch_no
+      - record_id
+      - partition_date
+
+  - table: af_case
+    label: Case
+    id_column: id
+    unique_constraints:
+      - case_number
+    indexes:
+      - id
+      - case_number
+      - case_type
+    properties:
+      - id
+      - source_table
+      - source_unique_id
+      - case_number
+      - case_type
+      - record_id
+      - partition_date
+
+  - table: af_device
+    label: Device
+    id_column: id
+    unique_constraints:
+      - [source_table, source_unique_id]
+    indexes:
+      - id
+      - device_id
+      - device_mac
+      - device_imei
+      - device_ip
+      - application_id
+    properties:
+      - id
+      - source_table
+      - source_unique_id
+      - device_class
+      - device_tags
+      - device_id
+      - device_type
+      - device_mac
+      - device_imei
+      - terminal_number
+      - device_ip
+      - record_id
+      - partition_date
+
+  - table: af_measure
+    label: Measure
+    id_column: id
+    unique_constraints:
+      - [source_table, source_unique_id]
+    indexes:
+      - id
+      - measure_type
+      - measure_account_number
+      - application_id
+      - account_id
+      - subject_id
+    properties:
+      - id
+      - source_table
+      - source_unique_id
+      - measure_class
+      - measure_parent_class
+      - measure_type
+      - measure_account_number
+      - measure_card_number
+      - measure_currency
+      - measure_balance
+      - measure_start_time
+      - measure_end_time
+      - measure_dept_name
+      - record_id
+      - partition_date
+
+  - table: af_subject
+    label: Subject
+    id_column: id
+    unique_constraints:
+      - [source_table, source_unique_id, subject_role]
+    indexes:
+      - id
+      - subject_role
+      - person_name
+      - credential_number
+      - telephone_number
+    properties:
+      - id
+      - source_table
+      - source_unique_id
+      - subject_class
+      - subject_role
+      - party_type
+      - person_name
+      - telephone_number
+      - credential_type
+      - credential_number
+      - organization_name
+      - record_id
+      - partition_date
+
+  - table: af_transaction
     label: Transaction
     id_column: id
+    unique_constraints:
+      - [source_table, source_unique_id]
     indexes:
       - id
-      - ts
-      - amount
-      - tx_type
-      - status
+      - transaction_serial
+      - transaction_date
+      - transaction_amount
+      - transaction_status
+      - transaction_type
+      - application_id
+      - from_account_id
+      - to_account_id
+      - device_id
     properties:
       - id
-      - amount
-      - currency
-      - ts
-      - tx_type
-      - status
-
-  - table: clearing_batches
-    label: ClearingBatch
-    id_column: id
-    indexes:
-      - id
-      - batch_date
-    properties:
-      - id
-      - batch_date
-      - total_amount
-
-  - table: clearing_records
-    label: ClearingRecord
-    id_column: id
-    indexes:
-      - id
-      - direction
-    properties:
-      - id
-      - direction
-
-  - table: fraud_assessments
-    label: FraudAssessment
-    id_column: id
-    indexes:
-      - id
-      - risk_type
-      - risk_score
-      - assessed_at
-    properties:
-      - id
-      - risk_type
-      - risk_score
-      - assessed_at
+      - source_table
+      - source_unique_id
+      - record_class
+      - record_parent_class
+      - transaction_serial
+      - transaction_date
+      - transaction_time
+      - transaction_amount
+      - transfer_amount
+      - transaction_status
+      - transaction_type
+      - trans_currency
+      - transaction_ip
+      - record_id
+      - partition_date
 
 relationships:
-  # 1. Direct fund-flow edge for fast multi-hop path & cycle analytics
+  # Direct fund-flow edge for multi-hop path & cycle analytics
   - type: TRANSFERRED_TO
-    source_table: transactions
-    from_table: accounts
-    from_column: sender_account_id
-    to_table: accounts
-    to_column: receiver_account_id
+    source_table: af_transaction
+    from_table: af_account
+    from_column: from_account_id
+    to_table: af_account
+    to_column: to_account_id
     indexes:
-      - ts
-      - amount
-      - status
+      - transaction_date
+      - transaction_amount
+      - transaction_status
     properties:
-      - id        # maps to transaction id for joining back to :Transaction
-      - amount
-      - currency
-      - ts
-      - tx_type
-      - status
+      - id
+      - transaction_serial
+      - transaction_date
+      - transaction_time
+      - transaction_amount
+      - transfer_amount
+      - trans_currency
+      - transaction_type
+      - transaction_status
 
-  # 2. Institutional ownership (useful for cross-bank flow detection)
-  - type: HELD_AT_BANK
-    from_table: accounts
-    from_column: bank_id
-    to_table: banks
+  # Account links
+  - type: BELONGS_TO_APPLICATION
+    from_table: af_account
+    from_column: application_id
+    to_table: af_application
     to_column: id
 
-  # 3. Audit & enrichment links (off the hot flow-traversal path)
+  - type: OWNED_BY_SUBJECT
+    from_table: af_account
+    from_column: subject_id
+    to_table: af_subject
+    to_column: id
+
+  # Application links
+  - type: TARGETS_ACCOUNT
+    from_table: af_application
+    from_column: account_id
+    to_table: af_account
+    to_column: id
+
+  - type: INITIATED_BY_SUBJECT
+    from_table: af_application
+    from_column: subject_id
+    to_table: af_subject
+    to_column: id
+
+  - type: BELONGS_TO_CASE
+    from_table: af_application
+    from_column: case_id
+    to_table: af_case
+    to_column: id
+
+  - type: REFERENCES_APPLICATION
+    from_table: af_application
+    from_column: original_application_ref
+    to_table: af_application
+    to_column: id
+
+  # Device links
+  - type: USED_IN_APPLICATION
+    from_table: af_device
+    from_column: application_id
+    to_table: af_application
+    to_column: id
+
+  # Measure links
+  - type: ORDERED_BY_APPLICATION
+    from_table: af_measure
+    from_column: application_id
+    to_table: af_application
+    to_column: id
+
+  - type: APPLIED_TO_ACCOUNT
+    from_table: af_measure
+    from_column: account_id
+    to_table: af_account
+    to_column: id
+
+  - type: HANDLED_BY_SUBJECT
+    from_table: af_measure
+    from_column: subject_id
+    to_table: af_subject
+    to_column: id
+
+  # Transaction links
   - type: SENT_TRANSACTION
-    from_table: accounts
+    from_table: af_account
     from_column: id
-    to_table: transactions
-    to_column: sender_account_id
+    to_table: af_transaction
+    to_column: from_account_id
 
   - type: RECEIVED_TRANSACTION
-    from_table: accounts
+    from_table: af_account
     from_column: id
-    to_table: transactions
-    to_column: receiver_account_id
+    to_table: af_transaction
+    to_column: to_account_id
 
-  - type: HAS_FRAUD_ASSESSMENT
-    from_table: transactions
-    from_column: id
-    to_table: fraud_assessments
-    to_column: transaction_id
-
-  - type: SETTLED_BY_BANK
-    from_table: clearing_batches
-    from_column: bank_id
-    to_table: banks
+  - type: COUNTERPARTY_TRANSACTION
+    from_table: af_transaction
+    from_column: counterparty_account_id
+    to_table: af_account
     to_column: id
 
-  - type: IN_CLEARING_BATCH
-    from_table: clearing_records
-    from_column: batch_id
-    to_table: clearing_batches
+  - type: TRANSACTION_IN_APPLICATION
+    from_table: af_transaction
+    from_column: application_id
+    to_table: af_application
     to_column: id
 
-  - type: CLEARS_TRANSACTION
-    from_table: clearing_records
-    from_column: transaction_id
-    to_table: transactions
+  - type: EXECUTED_ON_DEVICE
+    from_table: af_transaction
+    from_column: device_id
+    to_table: af_device
     to_column: id

@@ -16,6 +16,21 @@ services:
       - /etc/timezone:/etc/timezone:ro
       - pgdata:/var/lib/postgresql/data
 
+  mysql:
+    image: mysql:9.7
+    environment:
+      MYSQL_DATABASE: antifraud
+      MYSQL_USER: antifraud
+      MYSQL_PASSWORD: antifraud
+      MYSQL_ROOT_PASSWORD: antifraud
+      TZ: Asia/Shanghai
+    ports:
+      - "3306:3306"
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /etc/timezone:/etc/timezone:ro
+      - mysqldata:/var/lib/mysql
+
   memgraph:
     image: memgraph/memgraph-mage:latest
     command: ["--schema-info-enabled=true"]
@@ -43,5 +58,6 @@ services:
 
 volumes:
   pgdata:
+  mysqldata:
   mgdata:
   neo4jdata:

@@ -91,19 +91,53 @@ def _load_yaml_config(config_path: Path) -> dict[str, Any]:
     return data
 
 
+def _resolve_source_db_type() -> str:
+    """Resolve source RDBMS type ('postgresql' or 'mysql')."""
+    raw = (
+        getattr(settings, "source_db_type", "")
+        or os.getenv("SOURCE_DB_TYPE", "postgresql")
+    ).strip().lower()
+    if raw in ("pg", "postgres", "postgresql"):
+        return "postgresql"
+    if raw in ("mysql", "mariadb"):
+        return "mysql"
+    raise ValueError(f"Unsupported SOURCE_DB_TYPE: {raw!r}")
+
+
 def _build_env(graph_config_path: Path) -> dict[str, str]:
     """Build the environment handed to the structured2graph subprocess."""
     env = os.environ.copy()
+    source_db_type = _resolve_source_db_type()
+
+    # Restrict to deterministic mode: strip LLM env vars so structured2graph
+    # never attempts LLM calls or fails on custom provider aliases (e.g. bigmodel).
+    for llm_key in (
+        "LLM_PROVIDER",
+        "LLM_MODEL",
+        "LLM_BASE_URL",
+        "OPENAI_BASE_URL",
+        "OPENAI_API_KEY",
+        "LLM_API_KEY",
+    ):
+        env.pop(llm_key, None)
+
     env.update(
         {
+            "SOURCE_DB_TYPE": source_db_type,
+            "SQL2MG_STRATEGY": STRATEGY,
             # PostgreSQL source
-            "SOURCE_DB_TYPE": "postgresql",
             "POSTGRES_HOST": settings.postgres_host,
             "POSTGRES_PORT": str(settings.postgres_port),
             "POSTGRES_DATABASE": settings.db_name,
             "POSTGRES_USER": settings.postgres_user,
             "POSTGRES_PASSWORD": settings.postgres_password,
             "POSTGRES_SCHEMA": settings.postgres_schema,
+            # MySQL source (if configured via env, defaulting to docker-compose values)
+            "MYSQL_HOST": os.getenv("MYSQL_HOST", "localhost"),
+            "MYSQL_PORT": os.getenv("MYSQL_PORT", "3306"),
+            "MYSQL_DATABASE": os.getenv("MYSQL_DATABASE", "antifraud"),
+            "MYSQL_USER": os.getenv("MYSQL_USER", "antifraud"),
+            "MYSQL_PASSWORD": os.getenv("MYSQL_PASSWORD", "antifraud"),
             # Memgraph target
             "MEMGRAPH_URL": settings.memgraph_url,
             "MEMGRAPH_USERNAME": settings.memgraph_username,
@@ -187,7 +221,30 @@ def _connect_pg():
         )
 
 
-def _fetch_table_rows(cur, schema: str, table: str) -> list[dict[str, Any]]:
+def _connect_mysql():
+    """Return a pymysql or mysql.connector connection to the source MySQL DB."""
+    host = os.getenv("MYSQL_HOST", "localhost")
+    port = int(os.getenv("MYSQL_PORT", "3306"))
+    database = os.getenv("MYSQL_DATABASE", "antifraud")
+    user = os.getenv("MYSQL_USER", "antifraud")
+    password = os.getenv("MYSQL_PASSWORD", "antifraud")
+    try:
+        import pymysql  # type: ignore
+
+        return pymysql.connect(
+            host=host, port=port, database=database, user=user, password=password
+        )
+    except ImportError:
+        import mysql.connector  # type: ignore
+
+        return mysql.connector.connect(
+            host=host, port=port, database=database, user=user, password=password
+        )
+
+
+def _fetch_table_rows(
+    cur, schema: str, table: str, db_type: str = "postgresql"
+) -> list[dict[str, Any]]:
     """Read every row of `schema.table` as a list of dicts keyed by column name."""
     _validate_ident(schema, "schema")
     _validate_ident(table, "table")
@@ -206,8 +263,9 @@ def _fetch_table_rows(cur, schema: str, table: str) -> list[dict[str, Any]]:
     if not cols:
         return []
 
-    quoted_cols = ", ".join(f'"{c}"' for c in cols)
-    cur.execute(f'SELECT {quoted_cols} FROM "{schema}"."{table}"')
+    quote = "`" if db_type == "mysql" else '"'
+    quoted_cols = ", ".join(f"{quote}{c}{quote}" for c in cols)
+    cur.execute(f"SELECT {quoted_cols} FROM {quote}{schema}{quote}.{quote}{table}{quote}")
     raw_rows = cur.fetchall()
     return [
         {col: _serialize_val(val) for col, val in zip(cols, row)} for row in raw_rows
@@ -654,18 +712,25 @@ def _load_from_yaml_config(
         # -------- Load config and validate the top-level shape. --------
         cfg = _load_yaml_config(config_path)
         migration_cfg = cfg.get("migration") or {}
-        schema = _validate_ident(
-            migration_cfg.get("schema") or settings.postgres_schema or "public",
-            "schema",
-        )
+        source_db_type = _resolve_source_db_type()
+        if source_db_type == "postgresql":
+            schema = _validate_ident(
+                settings.postgres_schema or "public",
+                "schema",
+            )
+        else:
+            schema = _validate_ident(
+                os.getenv("MYSQL_DATABASE", "antifraud"),
+                "schema",
+            )
         node_specs: list[dict[str, Any]] = cfg.get("nodes") or []
         rel_specs: list[dict[str, Any]] = cfg.get("relationships") or []
 
         _append_log(
             log_path,
             tail_lines,
-            f"Loading graph snapshot from YAML '{config_path}' (schema='{schema}', "
-            f"nodes={len(node_specs)}, relationships={len(rel_specs)})",
+            f"Loading graph snapshot from YAML '{config_path}' (db={source_db_type}, "
+            f"schema='{schema}', nodes={len(node_specs)}, relationships={len(rel_specs)})",
         )
 
         # -------- Collect the union of tables we need to read. --------
@@ -683,17 +748,18 @@ def _load_from_yaml_config(
                     if validated_t not in needed_tables:
                         needed_tables.append(validated_t)
 
-        # -------- Read every needed table from PostgreSQL. --------
+        # -------- Read every needed table from RDBMS (PostgreSQL / MySQL). --------
         rows_by_table: dict[str, list[dict[str, Any]]] = {}
-        # psycopg2/psycopg connection context managers only commit/rollback —
-        # they do NOT close the socket. Close explicitly.
-        pg_conn = _connect_pg()
+        # Connection context managers only commit/rollback — close explicitly.
+        db_conn = _connect_mysql() if source_db_type == "mysql" else _connect_pg()
         try:
-            with pg_conn.cursor() as cur:
+            with db_conn.cursor() as cur:
                 for tbl in needed_tables:
-                    rows_by_table[tbl] = _fetch_table_rows(cur, schema, tbl)
+                    rows_by_table[tbl] = _fetch_table_rows(
+                        cur, schema, tbl, db_type=source_db_type
+                    )
         finally:
-            pg_conn.close()
+            db_conn.close()
 
         # -------- Build lookup structures. --------
         node_spec_by_table: dict[str, dict[str, Any]] = {}

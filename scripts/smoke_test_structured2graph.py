@@ -16,12 +16,15 @@ PG_PASSWORD = os.getenv("POSTGRES_PASSWORD", "antifraud")
 PG_SCHEMA = os.getenv("POSTGRES_SCHEMA", "public")
 
 EXPECTED_TABLES = [
-    "banks",
-    "accounts",
-    "transactions",
-    "clearing_batches",
-    "clearing_records",
-    "fraud_assessments",
+    "af_account",
+    "af_application",
+    "af_case",
+    "af_device",
+    "af_measure",
+    "af_subject",
+    "af_transaction",
+    "af_control_measure",
+    "af_inquiry_transaction",
 ]
 
 

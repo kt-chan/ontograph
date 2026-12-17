@@ -15,26 +15,32 @@ Anti-fraud graph migration and exploration prototype that migrates relational da
 │   └── templates/
 │       └── index.html      # Graph explorer frontend
 ├── config/
-│   └── antifraud_graph.yaml # Graph schema & mapping configuration
+│   ├── antifraud_graph.yaml # Graph schema & mapping configuration
+│   ├── mysql_ddl.sql        # MySQL DDL reference
+│   └── models/
+│       └── Device.yaml      # Device model definition
+├── docker/
+│   └── Dockerfile           # Container image for the FastAPI backend
 ├── scripts/
-│   ├── init.sql            # PostgreSQL schema initialization
-│   ├── seed.py             # Sample anti-fraud data seeder
-│   ├── load_to_neo4j.py    # Neo4j CSV loader
+│   ├── init_pg.sql          # PostgreSQL schema initialization
+│   ├── init_mysql.sql       # MySQL schema initialization
+│   ├── seed.py              # Sample anti-fraud data seeder
 │   └── smoke_test_structured2graph.py # Smoke test for PostgreSQL, Memgraph, and structured2graph
-├── docker-compose.yaml     # PostgreSQL & Memgraph services
-├── requirements.txt        # Python dependencies
-└── run.sh                  # Quick-start reference commands
+├── tests/                   # Unit & alignment tests
+├── docker-compose.yaml      # PostgreSQL, MySQL & Memgraph services
+├── requirements.txt         # Python dependencies
+└── run.sh                   # Quick-start reference commands
 ```
 
 ## Prerequisites
 
 - Python 3.11+
 - Docker & Docker Compose
-- `psql` CLI (used by `/reload` and `run.sh`)
+- `psql` and `mysql` CLIs (used by `/reload` and `run.sh`)
 
 ## Setup
 
-1. **Start PostgreSQL and Memgraph**:
+1. **Start PostgreSQL, MySQL, and Memgraph**:
    ```bash
    docker compose up -d
    ```
@@ -50,9 +56,10 @@ Anti-fraud graph migration and exploration prototype that migrates relational da
    ```
    Edit `.env` to set PostgreSQL, Memgraph, and (if using `strategy="llm"`) LLM API credentials.
 
-4. **Initialize and seed PostgreSQL**:
+4. **Initialize and seed databases**:
    ```bash
-   PGPASSWORD=antifraud psql -h localhost -U antifraud -d postgres -f ./scripts/init.sql
+   PGPASSWORD=antifraud psql -h localhost -U antifraud -d antifraud -f ./scripts/init_pg.sql
+   mysql -h 127.0.0.1 -u antifraud -pantifraud antifraud < ./scripts/init_mysql.sql
    python ./scripts/seed.py
    ```
 

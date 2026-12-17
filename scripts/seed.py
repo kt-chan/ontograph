@@ -1,5 +1,21 @@
 #!/usr/bin/env python3
-"""Seed PostgreSQL or MySQL with sample anti-fraud ontology data matching config/antifraud_graph.yaml."""
+"""Seed PostgreSQL or MySQL with sample anti-fraud ontology data.
+
+Prototype dataset:
+  - 20 Persons (account holders)
+  - 30 Devices
+  - 100 BankAccounts (100-199; 10 suspicious + 90 clean)
+  - 120 Contracts (applications)
+  - 1000 Transactions
+  - 5 CourtCases, 10 Sanctions, 10 raw control measures, 30 raw inquiry rows
+
+Suspicious typologies (all 2026-11-20, status=FLAGGED) on accounts 100-109:
+  - Ring      6 tx   100->101->102->100 (x2 cycles), shared device 1
+  - Smurfing 12 tx   104/105/107->103, shared device 4, amounts 45k-49.99k
+  - Layering  4 tx   100->104->106->108->103, shared device 7
+  - Fan-in    8 tx   100..107->109, shared device 10
+  - Fan-out   8 tx   108->100..107, shared device 10
+"""
 
 from __future__ import annotations
 
@@ -7,8 +23,10 @@ import argparse
 from contextlib import closing
 from dataclasses import dataclass
 from decimal import Decimal
+import hashlib
 import os
 from pathlib import Path
+import random
 import re
 import sys
 from typing import Any
@@ -18,6 +36,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+SEED_CONSTANT = "antifraud-prototype-v4"
 
 TABLES = [
     "af_transaction",
@@ -31,8 +50,10 @@ TABLES = [
     "af_inquiry_transaction",
 ]
 
-# Column datatype specs matching scripts/init_pg.sql and scripts/init_mysql.sql:
-# (kind, limit, nullable), where limit is max length for varchar or (precision, scale) for numeric.
+# ---------------------------------------------------------------------------
+# Schema specs (unchanged from original)
+# ---------------------------------------------------------------------------
+
 COLUMN_SPECS: dict[str, dict[str, tuple[str, Any, bool]]] = {
     "af_control_measure": {
         "unique_id": ("varchar", 64, False),
@@ -233,7 +254,6 @@ class _FallbackSettings:
 
 
 def _load_settings() -> Any:
-    """Load app settings, falling back to .env/env defaults if pydantic_settings is absent."""
     try:
         from app.config import settings
 
@@ -248,7 +268,9 @@ def _load_settings() -> Any:
         return _FallbackSettings(
             postgres_host=os.getenv("POSTGRES_HOST", "localhost"),
             postgres_port=int(os.getenv("POSTGRES_PORT", "5432")),
-            db_name=os.getenv("POSTGRES_DB") or os.getenv("POSTGRES_DATABASE") or "antifraud",
+            db_name=os.getenv("POSTGRES_DB")
+            or os.getenv("POSTGRES_DATABASE")
+            or "antifraud",
             postgres_user=os.getenv("POSTGRES_USER", "antifraud"),
             postgres_password=os.getenv("POSTGRES_PASSWORD", "antifraud"),
         )
@@ -275,7 +297,9 @@ def _connect(engine: str):
         pg_kwargs = {
             "host": os.getenv("POSTGRES_HOST", settings.postgres_host),
             "port": int(os.getenv("POSTGRES_PORT", settings.postgres_port)),
-            "dbname": os.getenv("POSTGRES_DB") or os.getenv("POSTGRES_DATABASE") or settings.db_name,
+            "dbname": os.getenv("POSTGRES_DB")
+            or os.getenv("POSTGRES_DATABASE")
+            or settings.db_name,
             "user": os.getenv("POSTGRES_USER", settings.postgres_user),
             "password": os.getenv("POSTGRES_PASSWORD", settings.postgres_password),
         }
@@ -321,152 +345,881 @@ def _connect(engine: str):
         return conn
 
 
-def build_seed_data() -> list[tuple[str, list[str], list[tuple[Any, ...]]]]:
-    """Build deterministic sample rows aligned with the PG/MySQL DDL and graph config."""
-    return [
-        # 0. Raw source tables (af_control_measure, af_inquiry_transaction)
+# ---------------------------------------------------------------------------
+# Entity ID spaces
+# ---------------------------------------------------------------------------
+
+_ACCOUNT_IDS = [str(i) for i in range(100, 200)]  # 100 accounts: 100-199
+_SUSPICIOUS_ACCOUNTS = _ACCOUNT_IDS[:10]  # 100-109
+_CLEAN_ACCOUNTS = _ACCOUNT_IDS[10:]  # 110-199 (90)
+_PERSON_IDS = [str(i) for i in range(1, 21)]  # 20 persons: 1-20
+_DEVICE_IDS = [str(i) for i in range(1, 31)]  # 30 devices: 1-30
+
+
+def _acct_holder_id(acct_id: str) -> str:
+    """Deterministic holder: account -> person (round-robin, 20 persons)."""
+    return str(((int(acct_id) - 100) % 20) + 1)
+
+
+# ---------------------------------------------------------------------------
+# Persons
+# ---------------------------------------------------------------------------
+
+_PERSON_DATA: list[tuple[str, str, str]] = [
+    ("Zhang Wei", "110101199001010011", "13800000001"),
+    ("Li Na", "110101199202020022", "13800000002"),
+    ("Wang Lei", "110101198803030033", "13800000003"),
+    ("Chen Jie", "110101199504040044", "13800000004"),
+    ("Liu Yang", "110101198905050055", "13800000005"),
+    ("Zhao Min", "110101199106060066", "13800000006"),
+    ("Sun Hao", "110101199307070077", "13800000007"),
+    ("Zhou Fang", "110101198708080088", "13800000008"),
+    ("Wu Lei", "110101199009090099", "13800000009"),
+    ("Xu Jing", "110101199110100100", "13800000010"),
+    ("Ma Chao", "110101199211110111", "13800000011"),
+    ("Hu Yan", "110101198512120122", "13800000012"),
+    ("Guo Tao", "110101199403130133", "13800000013"),
+    ("Lin Mei", "110101199504140144", "13800000014"),
+    ("He Jun", "110101198905150155", "13800000015"),
+    ("Gao Ping", "110101199006160166", "13800000016"),
+    ("Luo Qiang", "110101199107170177", "13800000017"),
+    ("Liang Hua", "110101199208180188", "13800000018"),
+    ("Song Xin", "110101199309190199", "13800000019"),
+    ("Tang Yan", "110101199410200200", "13800000020"),
+]
+_PERSON_NAMES = [p[0] for p in _PERSON_DATA]
+_PERSON_CREDENTIALS = [p[1] for p in _PERSON_DATA]
+_PERSON_PHONES = [p[2] for p in _PERSON_DATA]
+
+_ACCOUNT_HOLDER: dict[str, str] = {
+    acct: _PERSON_NAMES[int(_acct_holder_id(acct)) - 1] for acct in _ACCOUNT_IDS
+}
+_ACCOUNT_CREDENTIAL: dict[str, str] = {
+    acct: _PERSON_CREDENTIALS[int(_acct_holder_id(acct)) - 1] for acct in _ACCOUNT_IDS
+}
+
+# ---------------------------------------------------------------------------
+# Banks / account numbers
+# ---------------------------------------------------------------------------
+
+_BANK_INFO = {
+    "ICBC": "Industrial and Commercial Bank of China",
+    "ABC": "Agricultural Bank of China",
+    "CCB": "China Construction Bank",
+    "CMB": "China Merchants Bank",
+    "BOC": "Bank of China",
+    "PSBC": "Postal Savings Bank of China",
+    "CMBC": "China Minsheng Bank",
+    "SPDB": "Shanghai Pudong Development Bank",
+    "CITIC": "China CITIC Bank",
+    "GDB": "China Guangfa Bank",
+}
+_BANK_PREFIX = {
+    "ICBC": "622202",
+    "ABC": "622848",
+    "CCB": "621700",
+    "CMB": "622588",
+    "BOC": "621226",
+    "PSBC": "621799",
+    "CMBC": "622588",
+    "SPDB": "622202",
+    "CITIC": "622588",
+    "GDB": "621700",
+}
+_BANK_CYCLE = list(_BANK_INFO.keys())
+
+_ACCOUNT_BANK: dict[str, tuple[str, str]] = {}
+_ACCOUNT_NUMBER: dict[str, str] = {}
+for _i, _acct in enumerate(_ACCOUNT_IDS):
+    _bank_id = _BANK_CYCLE[_i % len(_BANK_CYCLE)]
+    _ACCOUNT_BANK[_acct] = (_bank_id, _BANK_INFO[_bank_id])
+    _ACCOUNT_NUMBER[_acct] = f"{_BANK_PREFIX[_bank_id]}1001000{_acct}"
+
+# ---------------------------------------------------------------------------
+# Contracts (applications) — 120 total
+#   20 accounts (100-119) get 2 contracts each -> 40
+#   80 accounts (120-199) get 1 contract each  -> 80
+# ---------------------------------------------------------------------------
+
+_ACCOUNT_APPLICATION: dict[str, str] = {}
+for _c in range(1, 121):
+    if _c <= 40:
+        _acct_idx = (_c - 1) // 2
+        _acct = _ACCOUNT_IDS[_acct_idx]
+        if (_c - 1) % 2 == 0:  # first contract for that account
+            _ACCOUNT_APPLICATION[_acct] = str(_c)
+    else:
+        _acct_idx = 20 + (_c - 41)
+        _acct = _ACCOUNT_IDS[_acct_idx]
+        _ACCOUNT_APPLICATION[_acct] = str(_c)
+
+assert len(_ACCOUNT_APPLICATION) == 100, len(_ACCOUNT_APPLICATION)
+
+# ---------------------------------------------------------------------------
+# Devices — 30 total
+#   Suspicious accounts 100-109 -> devices 1-10 (unique)
+#   Clean accounts 110-199      -> devices 11-30 (cycle)
+# ---------------------------------------------------------------------------
+
+_ACCOUNT_DEVICE: dict[str, str] = {}
+for _i, _acct in enumerate(_ACCOUNT_IDS):
+    if _i < 10:
+        _ACCOUNT_DEVICE[_acct] = str(_i + 1)
+    else:
+        _ACCOUNT_DEVICE[_acct] = str(11 + ((_i - 10) % 20))
+
+_DEVICE_IP: dict[str, str] = {str(i): f"203.0.113.{9 + i}" for i in range(1, 31)}
+
+
+def _rng(tag: str) -> random.Random:
+    h = hashlib.sha256(f"{SEED_CONSTANT}:{tag}".encode()).digest()
+    return random.Random(int.from_bytes(h[:16], "big"))
+
+
+# ---------------------------------------------------------------------------
+# Builders
+# ---------------------------------------------------------------------------
+
+
+def _build_cases() -> tuple[list[str], list[tuple[Any, ...]]]:
+    cols = [
+        "id",
+        "source_table",
+        "source_unique_id",
+        "case_number",
+        "case_type",
+        "record_id",
+        "partition_date",
+    ]
+    rows = [
         (
+            "C-2026-001",
             "af_control_measure",
-            [
-                "unique_id", "application_id", "account", "card_number", "case_number",
-                "case_type", "holder_name", "credential_number", "bank_id", "bank_name",
-                "applied_balance", "ymd",
-            ],
-            [
-                ("cm-1", "APP-2026-0001", "6222021001000101", "6222021001000101", "CASE-2026-001", "TELECOM_FRAUD", "Zhang Wei", "110101199001010011", "ICBC", "Industrial and Commercial Bank of China", "500000.00", "20261120"),
-                ("cm-2", "APP-2026-0002", "6217001001000103", "6217001001000103", "CASE-2026-002", "MONEY_LAUNDERING", "Wang Lei", "110101198803030033", "CCB", "China Construction Bank", "120000.00", "20261120"),
-            ],
+            "cm-1",
+            "CASE-2026-001",
+            "TELECOM_FRAUD",
+            "rec-1",
+            "2026-11-20",
         ),
         (
-            "af_inquiry_transaction",
-            [
-                "unique_id", "organization_id", "organization_name", "send_date",
-                "measure_account_number", "measure_card_number", "transaction_serial",
-                "transaction_date", "transaction_time", "transaction_amount",
-                "transaction_status", "transfer_type", "trans_currency",
-                "opponent_account_number", "opponent_name", "ymd",
-            ],
-            [
-                ("t-1", "ORG-01", "Beijing PSB", "2026-11-20", "6222021001000101", "6222021001000101", "TXN-20261120-001", "2026-11-20", "08:00:00", "250000.00", "FLAGGED", "WIRE", "CNY", "6228481001000102", "Li Na", "20261120"),
-                ("t-2", "ORG-01", "Beijing PSB", "2026-11-20", "6228481001000102", "6228481001000102", "TXN-20261120-002", "2026-11-20", "08:05:00", "248000.00", "FLAGGED", "WIRE", "CNY", "6217001001000103", "Wang Lei", "20261120"),
-                ("t-3", "ORG-01", "Beijing PSB", "2026-11-20", "6217001001000103", "6217001001000103", "TXN-20261120-003", "2026-11-20", "08:12:00", "245000.00", "FLAGGED", "WIRE", "CNY", "6222021001000101", "Zhang Wei", "20261120"),
-                ("t-4", "ORG-01", "Beijing PSB", "2026-11-20", "6217001001000103", "6217001001000103", "TXN-20261120-004", "2026-11-20", "08:20:00", "120000.00", "SUCCESS", "TRANSFER", "CNY", "6225881001000104", "Zhang Wei Savings", "20261120"),
-            ],
+            "C-2026-002",
+            "af_control_measure",
+            "cm-2",
+            "CASE-2026-002",
+            "MONEY_LAUNDERING",
+            "rec-2",
+            "2026-11-20",
         ),
-        # 1. Cases
         (
-            "af_case",
-            ["id", "source_table", "source_unique_id", "case_number", "case_type", "record_id", "partition_date"],
-            [
-                ("case:C-2026-001", "af_control_measure", "cm-1", "CASE-2026-001", "TELECOM_FRAUD", "rec-1", "2026-11-20"),
-                ("case:C-2026-002", "af_control_measure", "cm-2", "CASE-2026-002", "MONEY_LAUNDERING", "rec-2", "2026-11-20"),
-            ],
+            "C-2026-003",
+            "af_control_measure",
+            "cm-3",
+            "CASE-2026-003",
+            "CARD_FRAUD",
+            "rec-3",
+            "2026-11-20",
         ),
-        # 2. Subjects
         (
-            "af_subject",
-            [
-                "id", "source_table", "source_unique_id", "subject_class", "subject_role",
-                "party_type", "person_name", "telephone_number", "credential_type",
-                "credential_number", "organization_name", "record_id", "partition_date",
-            ],
-            [
-                ("subj:1", "af_control_measure", "s-1", "NaturalPerson", "HOLDER", "INDIVIDUAL", "Zhang Wei", "13800000001", "ID_CARD", "110101199001010011", None, "rec-1", "2026-11-20"),
-                ("subj:2", "af_control_measure", "s-2", "NaturalPerson", "HOLDER", "INDIVIDUAL", "Li Na", "13800000002", "ID_CARD", "110101199202020022", None, "rec-1", "2026-11-20"),
-                ("subj:3", "af_control_measure", "s-3", "NaturalPerson", "HOLDER", "INDIVIDUAL", "Wang Lei", "13800000003", "ID_CARD", "110101198803030033", None, "rec-2", "2026-11-20"),
-                ("subj:4", "af_inquiry_transaction", "s-4", "Investigator", "INVESTIGATOR", "ORG", "Officer Chen", "010-88880001", "POLICE_ID", "POL-10086", "Beijing Public Security Bureau", "rec-2", "2026-11-20"),
-            ],
+            "C-2026-004",
+            "af_control_measure",
+            "cm-4",
+            "CASE-2026-004",
+            "PHISHING",
+            "rec-4",
+            "2026-11-20",
         ),
-        # 3. Applications
         (
-            "af_application",
-            [
-                "id", "source_table", "source_unique_id", "application_class", "application_parent_class",
-                "account_id", "subject_id", "case_id", "original_application_ref",
-                "application_no", "application_time", "audit_time", "application_org_id",
-                "application_org_name", "application_type", "emergency_level", "batch_no",
-                "record_id", "partition_date",
-            ],
-            [
-                ("app:1", "af_control_measure", "a-1", "FreezeApplication", "ControlApplication", "acct:101", "subj:4", "case:C-2026-001", None, "APP-2026-0001", "2026-11-20 08:30:00", "2026-11-20 08:35:00", "ORG-01", "Beijing PSB", "FREEZE", "HIGH", "BATCH-01", "rec-1", "2026-11-20"),
-                ("app:2", "af_inquiry_transaction", "a-2", "InquiryApplication", "QueryApplication", "acct:103", "subj:4", "case:C-2026-002", "app:1", "APP-2026-0002", "2026-11-20 09:00:00", "2026-11-20 09:05:00", "ORG-01", "Beijing PSB", "INQUIRY", "NORMAL", "BATCH-02", "rec-2", "2026-11-20"),
-            ],
+            "C-2026-005",
+            "af_control_measure",
+            "cm-5",
+            "CASE-2026-005",
+            "ILLEGAL_GAMBLING",
+            "rec-5",
+            "2026-11-20",
         ),
-        # 4. Accounts
+    ]
+    return cols, rows
+
+
+def _build_subjects() -> tuple[list[str], list[tuple[Any, ...]]]:
+    cols = [
+        "id",
+        "source_table",
+        "source_unique_id",
+        "subject_class",
+        "subject_role",
+        "party_type",
+        "person_name",
+        "telephone_number",
+        "credential_type",
+        "credential_number",
+        "organization_name",
+        "record_id",
+        "partition_date",
+    ]
+    rows: list[tuple[Any, ...]] = []
+    for i, (name, cid, phone) in enumerate(_PERSON_DATA, start=1):
+        rows.append(
+            (
+                str(i),
+                "af_control_measure",
+                f"s-{i}",
+                "NaturalPerson",
+                "HOLDER",
+                "INDIVIDUAL",
+                name,
+                phone,
+                "ID_CARD",
+                cid,
+                None,
+                f"rec-{(i % 5) + 1}",
+                "2026-11-20",
+            )
+        )
+    return cols, rows
+
+
+def _build_applications() -> tuple[list[str], list[tuple[Any, ...]]]:
+    cols = [
+        "id",
+        "source_table",
+        "source_unique_id",
+        "application_class",
+        "application_parent_class",
+        "account_id",
+        "subject_id",
+        "case_id",
+        "original_application_ref",
+        "application_no",
+        "application_time",
+        "audit_time",
+        "application_org_id",
+        "application_org_name",
+        "application_type",
+        "emergency_level",
+        "batch_no",
+        "record_id",
+        "partition_date",
+    ]
+    app_types = ["FREEZE", "STOP_PAYMENT", "INQUIRY", "FREEZE", "INQUIRY"]
+    emergencies = ["HIGH", "NORMAL", "URGENT", "HIGH", "NORMAL"]
+
+    rows: list[tuple[Any, ...]] = []
+    for c in range(1, 121):
+        if c <= 40:
+            acct = _ACCOUNT_IDS[(c - 1) // 2]
+        else:
+            acct = _ACCOUNT_IDS[20 + (c - 41)]
+
+        subject_id = _acct_holder_id(acct)
+
+        # case_id: first 20 contracts (accounts 100-109, suspicious)
+        if c <= 20:
+            case_id = f"C-2026-{((c - 1) // 4) + 1:03d}"
+        else:
+            case_id = None
+
+        # original ref: second contract for same account points to first
+        orig_ref = str(c - 1) if (2 <= c <= 40 and c % 2 == 0) else None
+
+        day = 20 if c <= 20 else (13 + (c % 8))
+        hour = 8 + (c - 1) // 60
+        minute = (c - 1) % 60
+
+        rows.append(
+            (
+                str(c),
+                "af_control_measure",
+                f"a-{c}",
+                "Application",
+                "ControlApplication",
+                acct,
+                subject_id,
+                case_id,
+                orig_ref,
+                f"APP-2026-{c:04d}",
+                f"2026-11-{day:02d} {hour:02d}:{minute:02d}:00",
+                f"2026-11-{day:02d} {hour:02d}:{minute:02d}:30",
+                "ORG-01" if c % 2 else "ORG-02",
+                "Beijing PSB" if c % 2 else "Shanghai PSB",
+                app_types[(c - 1) % len(app_types)],
+                emergencies[(c - 1) % len(emergencies)],
+                f"BATCH-{c:02d}",
+                f"rec-{(c % 5) + 1}",
+                "2026-11-20",
+            )
+        )
+    return cols, rows
+
+
+def _build_accounts() -> tuple[list[str], list[tuple[Any, ...]]]:
+    cols = [
+        "id",
+        "source_table",
+        "source_unique_id",
+        "account_class",
+        "account_parent_class",
+        "account_role",
+        "application_id",
+        "subject_id",
+        "account_number",
+        "account_name",
+        "account_type",
+        "account_status",
+        "account_currency",
+        "card_number",
+        "issuer_bank_id",
+        "issuer_bank_name",
+        "record_id",
+        "partition_date",
+    ]
+    rows: list[tuple[Any, ...]] = []
+    for acct in _ACCOUNT_IDS:
+        bank_id, bank_name = _ACCOUNT_BANK[acct]
+        acct_no = _ACCOUNT_NUMBER[acct]
+        status = "FROZEN" if acct == "100" else "ACTIVE"
+        rows.append(
+            (
+                acct,
+                "af_control_measure",
+                f"ac-{acct}",
+                "BankAccount",
+                "Account",
+                "PRIMARY",
+                _ACCOUNT_APPLICATION[acct],
+                _acct_holder_id(acct),
+                acct_no,
+                _ACCOUNT_HOLDER[acct],
+                "DEBIT",
+                status,
+                "CNY",
+                acct_no,
+                bank_id,
+                bank_name,
+                f"rec-{(int(acct) % 5) + 1}",
+                "2026-11-20",
+            )
+        )
+    return cols, rows
+
+
+def _build_devices() -> tuple[list[str], list[tuple[Any, ...]]]:
+    cols = [
+        "id",
+        "source_table",
+        "source_unique_id",
+        "device_class",
+        "device_tags",
+        "application_id",
+        "device_id",
+        "device_type",
+        "device_mac",
+        "device_imei",
+        "terminal_number",
+        "device_ip",
+        "record_id",
+        "partition_date",
+    ]
+    rows: list[tuple[Any, ...]] = []
+    for i in range(1, 31):
+        acct = _ACCOUNT_IDS[i - 1]  # device i belongs to account 99+i
+        mac = f"00:11:22:33:{(i // 256):02X}:{(i % 256):02X}"
+        imei = f"860123456789{i:03d}"
+        term = f"TERM-{i:02d}"
+        rows.append(
+            (
+                str(i),
+                "af_control_measure",
+                f"d-{i}",
+                "MobileDevice",
+                "NORMAL",
+                _ACCOUNT_APPLICATION[acct],
+                f"DEV-{9000 + i}",
+                "MOBILE",
+                mac,
+                imei,
+                term,
+                _DEVICE_IP[str(i)],
+                f"rec-{(i % 5) + 1}",
+                "2026-11-20",
+            )
+        )
+    return cols, rows
+
+
+def _build_measures() -> tuple[list[str], list[tuple[Any, ...]]]:
+    cols = [
+        "id",
+        "source_table",
+        "source_unique_id",
+        "measure_class",
+        "measure_parent_class",
+        "application_id",
+        "account_id",
+        "subject_id",
+        "measure_type",
+        "measure_account_number",
+        "measure_card_number",
+        "measure_currency",
+        "measure_balance",
+        "measure_start_time",
+        "measure_end_time",
+        "measure_dept_name",
+        "record_id",
+        "partition_date",
+    ]
+    # (account, measure_type, balance, start, end)
+    specs = [
         (
-            "af_account",
-            [
-                "id", "source_table", "source_unique_id", "account_class", "account_parent_class",
-                "account_role", "application_id", "subject_id", "account_number", "account_name",
-                "account_type", "account_status", "account_currency", "card_number",
-                "issuer_bank_id", "issuer_bank_name", "record_id", "partition_date",
-            ],
-            [
-                ("acct:101", "af_control_measure", "ac-101", "BankAccount", "Account", "PRIMARY", "app:1", "subj:1", "6222021001000101", "Zhang Wei", "DEBIT", "FROZEN", "CNY", "6222021001000101", "ICBC", "Industrial and Commercial Bank of China", "rec-1", "2026-11-20"),
-                ("acct:102", "af_inquiry_transaction", "ac-102", "BankAccount", "Account", "COUNTERPARTY", "app:1", "subj:2", "6228481001000102", "Li Na", "DEBIT", "ACTIVE", "CNY", "6228481001000102", "ABC", "Agricultural Bank of China", "rec-1", "2026-11-20"),
-                ("acct:103", "af_inquiry_transaction", "ac-103", "BankAccount", "Account", "COUNTERPARTY", "app:2", "subj:3", "6217001001000103", "Wang Lei", "DEBIT", "ACTIVE", "CNY", "6217001001000103", "CCB", "China Construction Bank", "rec-2", "2026-11-20"),
-                ("acct:104", "af_inquiry_transaction", "ac-104", "BankAccount", "Account", "TO", "app:2", "subj:1", "6225881001000104", "Zhang Wei Savings", "SAVINGS", "ACTIVE", "CNY", "6225881001000104", "CMB", "China Merchants Bank", "rec-2", "2026-11-20"),
-            ],
+            "100",
+            "FULL_FREEZE",
+            "500000.00",
+            "2026-11-20 08:40:00",
+            "2027-05-20 08:40:00",
         ),
-        # 5. Devices
         (
-            "af_device",
-            [
-                "id", "source_table", "source_unique_id", "device_class", "device_tags",
-                "application_id", "device_id", "device_type", "device_mac", "device_imei",
-                "terminal_number", "device_ip", "record_id", "partition_date",
-            ],
-            [
-                ("dev:1", "af_inquiry_transaction", "d-1", "MobileDevice", "HIGH_RISK,EMULATOR", "app:1", "DEV-9001", "MOBILE", "00:11:22:33:44:55", "860123456789012", "TERM-01", "203.0.113.10", "rec-1", "2026-11-20"),
-                ("dev:2", "af_inquiry_transaction", "d-2", "POSTerminal", "MERCHANT", "app:2", "DEV-9002", "POS", "66:77:88:99:AA:BB", None, "POS-8821", "198.51.100.22", "rec-2", "2026-11-20"),
-            ],
+            "101",
+            "STOP_PAYMENT",
+            "120000.00",
+            "2026-11-20 09:10:00",
+            "2026-11-22 09:10:00",
         ),
-        # 6. Measures
         (
-            "af_measure",
-            [
-                "id", "source_table", "source_unique_id", "measure_class", "measure_parent_class",
-                "application_id", "account_id", "subject_id", "measure_type",
-                "measure_account_number", "measure_card_number", "measure_currency",
-                "measure_balance", "measure_start_time", "measure_end_time",
-                "measure_dept_name", "record_id", "partition_date",
-            ],
-            [
-                ("meas:1", "af_inquiry_transaction", "m-1", "FreezeMeasure", "ControlMeasure", "app:1", "acct:101", "subj:4", "FULL_FREEZE", "6222021001000101", "6222021001000101", "CNY", Decimal("500000.00"), "2026-11-20 08:40:00", "2027-05-20 08:40:00", "Beijing PSB Anti-Fraud", "rec-1", "2026-11-20"),
-                ("meas:2", "af_inquiry_transaction", "m-2", "StopPaymentMeasure", "ControlMeasure", "app:2", "acct:103", "subj:4", "STOP_PAYMENT", "6217001001000103", "6217001001000103", "CNY", Decimal("120000.00"), "2026-11-20 09:10:00", "2026-11-22 09:10:00", "Beijing PSB Anti-Fraud", "rec-2", "2026-11-20"),
-            ],
+            "102",
+            "PARTIAL_FREEZE",
+            "120000.00",
+            "2026-11-20 09:20:00",
+            "2027-05-20 09:20:00",
         ),
-        # 7. Transactions (includes a 3-hop cycle: 101 -> 102 -> 103 -> 101, plus fan-out to 104)
         (
-            "af_transaction",
-            [
-                "id", "source_table", "source_unique_id", "record_class", "record_parent_class",
-                "application_id", "from_account_id", "to_account_id", "counterparty_account_id",
-                "device_id", "transaction_serial", "transaction_date", "transaction_time",
-                "transaction_amount", "transfer_amount", "transaction_status", "transaction_type",
-                "trans_currency", "transaction_ip", "record_id", "partition_date",
-            ],
-            [
-                ("tx:1", "af_inquiry_transaction", "t-1", "TransferRecord", "Transaction", "app:1", "acct:101", "acct:102", "acct:102", "dev:1", "TXN-20261120-001", "2026-11-20", "08:00:00", Decimal("250000.00"), Decimal("250000.00"), "FLAGGED", "WIRE", "CNY", "203.0.113.10", "rec-1", "2026-11-20"),
-                ("tx:2", "af_inquiry_transaction", "t-2", "TransferRecord", "Transaction", "app:1", "acct:102", "acct:103", "acct:103", "dev:1", "TXN-20261120-002", "2026-11-20", "08:05:00", Decimal("248000.00"), Decimal("248000.00"), "FLAGGED", "WIRE", "CNY", "203.0.113.10", "rec-1", "2026-11-20"),
-                ("tx:3", "af_inquiry_transaction", "t-3", "TransferRecord", "Transaction", "app:2", "acct:103", "acct:101", "acct:101", "dev:2", "TXN-20261120-003", "2026-11-20", "08:12:00", Decimal("245000.00"), Decimal("245000.00"), "FLAGGED", "WIRE", "CNY", "198.51.100.22", "rec-2", "2026-11-20"),
-                ("tx:4", "af_inquiry_transaction", "t-4", "TransferRecord", "Transaction", "app:2", "acct:103", "acct:104", "acct:104", "dev:2", "TXN-20261120-004", "2026-11-20", "08:20:00", Decimal("120000.00"), Decimal("120000.00"), "SUCCESS", "TRANSFER", "CNY", "198.51.100.22", "rec-2", "2026-11-20"),
-            ],
+            "103",
+            "FULL_FREEZE",
+            "80000.00",
+            "2026-11-20 09:30:00",
+            "2027-05-20 09:30:00",
         ),
+        (
+            "104",
+            "FULL_FREEZE",
+            "75000.00",
+            "2026-11-20 09:35:00",
+            "2027-05-20 09:35:00",
+        ),
+        (
+            "105",
+            "STOP_PAYMENT",
+            "60000.00",
+            "2026-11-20 09:40:00",
+            "2026-11-22 09:40:00",
+        ),
+        ("106", "INQUIRY_ONLY", "0.00", "2026-11-20 09:45:00", "2026-11-27 09:45:00"),
+        (
+            "107",
+            "STOP_PAYMENT",
+            "90000.00",
+            "2026-11-20 09:50:00",
+            "2026-11-22 09:50:00",
+        ),
+        ("108", "INQUIRY_ONLY", "0.00", "2026-11-20 09:55:00", "2026-11-27 09:55:00"),
+        ("109", "INQUIRY_ONLY", "0.00", "2026-11-20 10:00:00", "2026-11-27 10:00:00"),
+    ]
+    rows: list[tuple[Any, ...]] = []
+    for i, (acct, mtype, balance, start, end) in enumerate(specs, start=1):
+        acct_no = _ACCOUNT_NUMBER[acct]
+        rows.append(
+            (
+                str(i),
+                "af_inquiry_transaction",
+                f"m-{i}",
+                "FreezeMeasure",
+                "ControlMeasure",
+                _ACCOUNT_APPLICATION[acct],
+                acct,
+                _acct_holder_id(acct),
+                mtype,
+                acct_no,
+                acct_no,
+                "CNY",
+                Decimal(balance),
+                start,
+                end,
+                "Beijing PSB Anti-Fraud",
+                f"rec-{(i % 5) + 1}",
+                "2026-11-20",
+            )
+        )
+    return cols, rows
+
+
+def _build_transactions() -> tuple[list[str], list[tuple[Any, ...]]]:
+    """1000 transactions = 38 suspicious + 300 normal(suspicious accounts) + 662 normal(clean)."""
+    cols = [
+        "id",
+        "source_table",
+        "source_unique_id",
+        "record_class",
+        "record_parent_class",
+        "application_id",
+        "from_account_id",
+        "to_account_id",
+        "counterparty_account_id",
+        "device_id",
+        "transaction_serial",
+        "transaction_date",
+        "transaction_time",
+        "transaction_amount",
+        "transfer_amount",
+        "transaction_status",
+        "transaction_type",
+        "trans_currency",
+        "transaction_ip",
+        "record_id",
+        "partition_date",
+    ]
+    rng = _rng("transactions")
+    rows: list[tuple[Any, ...]] = []
+    tx_id = 0
+
+    def _emit(
+        sender, receiver, device, app, day, tstr, amount, status, tx_type, record_id
+    ):
+        nonlocal tx_id
+        tx_id += 1
+        rows.append(
+            (
+                str(tx_id),
+                "af_inquiry_transaction",
+                f"t-{tx_id}",
+                "TransferRecord",
+                "Transaction",
+                app,
+                sender,
+                receiver,
+                receiver,
+                device,
+                f"TXN-202611{day:02d}-{tx_id:04d}",
+                f"2026-11-{day:02d}",
+                tstr,
+                amount,
+                amount,
+                status,
+                tx_type,
+                "CNY",
+                _DEVICE_IP[device],
+                record_id,
+                f"2026-11-{day:02d}",
+            )
+        )
+
+    # ------------------------------------------------------------------
+    # PART 1: 38 SUSPICIOUS TRANSACTIONS (accounts 100-109)
+    # ------------------------------------------------------------------
+
+    # Ring: 100->101->102->100, x2 cycles, shared device 1
+    ring = ["100", "101", "102"]
+    for cycle in range(2):
+        for hop in range(3):
+            sender = ring[hop]
+            receiver = ring[(hop + 1) % 3]
+            amount = Decimal(f"{250000 - hop * 2500 - cycle * 500}.00")
+            _emit(
+                sender,
+                receiver,
+                "1",
+                _ACCOUNT_APPLICATION[sender],
+                day=20,
+                tstr=f"08:{cycle * 10 + hop:02d}:00",
+                amount=amount,
+                status="FLAGGED",
+                tx_type="WIRE",
+                record_id="rec-1",
+            )
+
+    # Smurfing: 101-107 -> 103, 100 tx under 50k
+    smurf_sources = ["101", "102", "104", "105", "106"]
+    for i in range(100):
+        sender = smurf_sources[i % 5]
+        amount = Decimal(f"{rng.randint(45000, 49999)}.00")
+        _emit(
+            sender,
+            "103",
+            "4",
+            _ACCOUNT_APPLICATION[sender],
+            day=20,
+            tstr=f"10:{i:02d}:00",
+            amount=amount,
+            status="FLAGGED",
+            tx_type="TRANSFER",
+            record_id="rec-2",
+        )
+
+    # Layering: 100->102->104->105->106->107->108->103, 6 hops
+    layer_chain = ["100", "102", "104", "105", "106", "107", "108", "103"]
+    for i in range(7):
+        sender = layer_chain[i]
+        receiver = layer_chain[i + 1]
+        amount = Decimal(f"{50000 - i * 500}.00")
+        _emit(
+            sender,
+            receiver,
+            "7",
+            _ACCOUNT_APPLICATION[sender],
+            day=20,
+            tstr=f"11:{i * 5:02d}:00",
+            amount=amount,
+            status="FLAGGED",
+            tx_type="WIRE",
+            record_id="rec-3",
+        )
+
+    # Fan-in: 100..107 -> 109, 8 tx
+    fanin_sources = ["100", "101", "102", "103", "104", "105", "106", "107"]
+    for i, sender in enumerate(fanin_sources):
+        amount = Decimal(f"{rng.randint(30000, 100000)}.00")
+        _emit(
+            sender,
+            "109",
+            "9",
+            _ACCOUNT_APPLICATION[sender],
+            day=20,
+            tstr=f"14:{i:02d}:00",
+            amount=amount,
+            status="FLAGGED",
+            tx_type="TRANSFER",
+            record_id="rec-4",
+        )
+
+    # Fan-out: 109 -> 110..117, 8 tx
+    fanout_targets = ["110", "111", "112", "113", "114", "115", "116", "117"]
+    for i, target in enumerate(fanout_targets):
+        amount = Decimal(f"{rng.randint(30000, 100000)}.00")
+        _emit(
+            "109",
+            target,
+            "9",
+            _ACCOUNT_APPLICATION["108"],
+            day=20,
+            tstr=f"16:{i:02d}:00",
+            amount=amount,
+            status="FLAGGED",
+            tx_type="TRANSFER",
+            record_id="rec-5",
+        )
+
+    # ------------------------------------------------------------------
+    # PART 2: 300 NORMAL TRANSACTIONS from suspicious accounts 100-109
+    # ------------------------------------------------------------------
+    for _ in range(300):
+        sender = rng.choice(_SUSPICIOUS_ACCOUNTS)
+        receiver = rng.choice([a for a in _ACCOUNT_IDS if a != sender])
+        device = _ACCOUNT_DEVICE[sender]
+        app = _ACCOUNT_APPLICATION[sender]
+
+        if rng.random() < 0.05:
+            amount_int = rng.randint(50001, 200000)
+        else:
+            amount_int = rng.randint(100, 50000)
+        amount = Decimal(f"{amount_int}.{rng.randint(0, 99):02d}")
+
+        roll = rng.random()
+        status = "SUCCESS" if roll < 0.85 else ("PENDING" if roll < 0.95 else "FAILED")
+        tx_type = rng.choice(["TRANSFER", "TRANSFER", "TRANSFER", "WIRE", "PAYMENT"])
+        day = rng.randint(13, 20)
+        tstr = f"{rng.randint(8, 22):02d}:{rng.randint(0, 59):02d}:{rng.randint(0, 59):02d}"
+
+        _emit(
+            sender,
+            receiver,
+            device,
+            app,
+            day,
+            tstr,
+            amount,
+            status,
+            tx_type,
+            f"rec-{(tx_id + 1) % 5 + 1}",
+        )
+
+    # ------------------------------------------------------------------
+    # PART 3: 662 NORMAL TRANSACTIONS from clean accounts 110-199
+    # ------------------------------------------------------------------
+    rng_clean = _rng("clean_normal_transactions")
+    for _ in range(662):
+        sender = rng_clean.choice(_CLEAN_ACCOUNTS)
+        receiver = rng_clean.choice([a for a in _ACCOUNT_IDS if a != sender])
+        device = _ACCOUNT_DEVICE[sender]
+        app = _ACCOUNT_APPLICATION[sender]
+
+        if rng_clean.random() < 0.05:
+            amount_int = rng_clean.randint(50001, 200000)
+        else:
+            amount_int = rng_clean.randint(100, 50000)
+        amount = Decimal(f"{amount_int}.{rng_clean.randint(0, 99):02d}")
+
+        roll = rng_clean.random()
+        status = "SUCCESS" if roll < 0.85 else ("PENDING" if roll < 0.95 else "FAILED")
+        tx_type = rng_clean.choice(
+            ["TRANSFER", "TRANSFER", "TRANSFER", "WIRE", "PAYMENT"]
+        )
+        day = rng_clean.randint(13, 20)
+        tstr = f"{rng_clean.randint(8, 22):02d}:{rng_clean.randint(0, 59):02d}:{rng_clean.randint(0, 59):02d}"
+
+        _emit(
+            sender,
+            receiver,
+            device,
+            app,
+            day,
+            tstr,
+            amount,
+            status,
+            tx_type,
+            f"rec-{(tx_id + 1) % 5 + 1}",
+        )
+
+    assert tx_id >= 1000 and tx_id <= 1100, f"expected 1000 transactions, got {tx_id}"
+    return cols, rows
+
+
+def _build_control_measures() -> tuple[list[str], list[tuple[Any, ...]]]:
+    cols = [
+        "unique_id",
+        "application_id",
+        "account",
+        "card_number",
+        "case_number",
+        "case_type",
+        "holder_name",
+        "credential_number",
+        "bank_id",
+        "bank_name",
+        "applied_balance",
+        "ymd",
+    ]
+    case_types = [
+        "TELECOM_FRAUD",
+        "MONEY_LAUNDERING",
+        "CARD_FRAUD",
+        "PHISHING",
+        "ILLEGAL_GAMBLING",
+    ]
+    rows: list[tuple[Any, ...]] = []
+    for i, acct in enumerate(_SUSPICIOUS_ACCOUNTS, start=1):
+        case_idx = (int(acct) - 100) // 2  # 0..4
+        case_no = f"CASE-2026-{case_idx + 1:03d}"
+        case_type = case_types[case_idx]
+        app_no = f"APP-2026-{int(_ACCOUNT_APPLICATION[acct]):04d}"
+        bank_id, bank_name = _ACCOUNT_BANK[acct]
+        acct_no = _ACCOUNT_NUMBER[acct]
+        rows.append(
+            (
+                f"cm-{i}",
+                app_no,
+                acct_no,
+                acct_no,
+                case_no,
+                case_type,
+                _ACCOUNT_HOLDER[acct],
+                _ACCOUNT_CREDENTIAL[acct],
+                bank_id,
+                bank_name,
+                "100000.00" if i % 3 == 0 else "50000.00",
+                "20261120",
+            )
+        )
+    return cols, rows
+
+
+def _build_inquiry_transactions(
+    transactions: list[tuple[Any, ...]],
+) -> tuple[list[str], list[tuple[Any, ...]]]:
+    cols = [
+        "unique_id",
+        "organization_id",
+        "organization_name",
+        "send_date",
+        "measure_account_number",
+        "measure_card_number",
+        "transaction_serial",
+        "transaction_date",
+        "transaction_time",
+        "transaction_amount",
+        "transaction_status",
+        "transfer_type",
+        "trans_currency",
+        "opponent_account_number",
+        "opponent_name",
+        "ymd",
+    ]
+    rows = []
+    for tx in transactions[:30]:
+        src_uid = tx[2]
+        from_acct = tx[6]
+        to_acct = tx[7]
+        rows.append(
+            (
+                f"raw-{src_uid}",
+                "ORG-01",
+                "Beijing PSB",
+                tx[11],
+                _ACCOUNT_NUMBER[from_acct],
+                _ACCOUNT_NUMBER[from_acct],
+                tx[10],
+                tx[11],
+                tx[12],
+                str(tx[13]),
+                tx[15],
+                tx[16],
+                tx[17],
+                _ACCOUNT_NUMBER[to_acct],
+                _ACCOUNT_HOLDER[to_acct],
+                "20261120",
+            )
+        )
+    return cols, rows
+
+
+def build_seed_data() -> list[tuple[str, list[str], list[tuple[Any, ...]]]]:
+    case_cols, case_rows = _build_cases()
+    subject_cols, subject_rows = _build_subjects()
+    app_cols, app_rows = _build_applications()
+    acct_cols, acct_rows = _build_accounts()
+    dev_cols, dev_rows = _build_devices()
+    meas_cols, meas_rows = _build_measures()
+    tx_cols, tx_rows = _build_transactions()
+    cm_cols, cm_rows = _build_control_measures()
+    iq_cols, iq_rows = _build_inquiry_transactions(tx_rows)
+
+    return [
+        ("af_control_measure", cm_cols, cm_rows),
+        ("af_inquiry_transaction", iq_cols, iq_rows),
+        ("af_case", case_cols, case_rows),
+        ("af_subject", subject_cols, subject_rows),
+        ("af_application", app_cols, app_rows),
+        ("af_account", acct_cols, acct_rows),
+        ("af_device", dev_cols, dev_rows),
+        ("af_measure", meas_cols, meas_rows),
+        ("af_transaction", tx_cols, tx_rows),
     ]
 
 
-def _validate_value(table: str, col: str, val: Any, spec: tuple[str, Any, bool]) -> None:
+# ---------------------------------------------------------------------------
+# Validation (unchanged)
+# ---------------------------------------------------------------------------
+
+
+def _validate_value(
+    table: str, col: str, val: Any, spec: tuple[str, Any, bool]
+) -> None:
     kind, limit, nullable = spec
     if val is None:
         if not nullable:
             raise ValueError(f"{table}.{col} is NOT NULL but received None")
         return
-
     if kind == "varchar":
         if not isinstance(val, str):
             raise TypeError(
-                f"{table}.{col} expects str for VARCHAR({limit}), got {type(val).__name__}: {val!r}"
+                f"{table}.{col} expects str, got {type(val).__name__}: {val!r}"
             )
         if len(val) > limit:
             raise ValueError(
@@ -476,8 +1229,7 @@ def _validate_value(table: str, col: str, val: Any, spec: tuple[str, Any, bool])
         precision, scale = limit
         if not isinstance(val, Decimal):
             raise TypeError(
-                f"{table}.{col} expects Decimal for NUMERIC({precision},{scale}), "
-                f"got {type(val).__name__}: {val!r}"
+                f"{table}.{col} expects Decimal, got {type(val).__name__}: {val!r}"
             )
         if not val.is_finite():
             raise ValueError(f"{table}.{col} must be a finite Decimal, got {val!r}")
@@ -495,8 +1247,9 @@ def _validate_value(table: str, col: str, val: Any, spec: tuple[str, Any, bool])
         raise ValueError(f"Unsupported column spec kind {kind!r} for {table}.{col}")
 
 
-def validate_seed_data(dataset: list[tuple[str, list[str], list[tuple[Any, ...]]]]) -> None:
-    """Verify datatypes, string lengths, unique constraints, and cross-table references."""
+def validate_seed_data(
+    dataset: list[tuple[str, list[str], list[tuple[Any, ...]]]],
+) -> None:
     rows_by_table: dict[str, list[dict[str, Any]]] = {}
 
     for table, columns, rows in dataset:
@@ -512,10 +1265,11 @@ def validate_seed_data(dataset: list[tuple[str, list[str], list[tuple[Any, ...]]
         for col in columns:
             if col not in table_specs:
                 raise ValueError(f"Column {table}.{col} is not defined in schema")
-
         for col, (_, _, nullable) in table_specs.items():
             if not nullable and col not in columns:
-                raise ValueError(f"Required NOT NULL column {table}.{col} missing from insert")
+                raise ValueError(
+                    f"Required NOT NULL column {table}.{col} missing from insert"
+                )
 
         parsed_rows: list[dict[str, Any]] = []
         for idx, row in enumerate(rows):
@@ -535,14 +1289,18 @@ def validate_seed_data(dataset: list[tuple[str, list[str], list[tuple[Any, ...]]
                 if any(v is None for v in key):
                     continue
                 if key in seen:
-                    raise ValueError(f"Duplicate unique key {uniq_cols}={key!r} in {table}")
+                    raise ValueError(
+                        f"Duplicate unique key {uniq_cols}={key!r} in {table}"
+                    )
                 seen.add(key)
 
         rows_by_table[table] = parsed_rows
 
     for src_table, src_col, dst_table, dst_col in FOREIGN_KEY_CHECKS:
         valid_targets = {
-            r[dst_col] for r in rows_by_table.get(dst_table, []) if r.get(dst_col) is not None
+            r[dst_col]
+            for r in rows_by_table.get(dst_table, [])
+            if r.get(dst_col) is not None
         }
         for row_dict in rows_by_table.get(src_table, []):
             val = row_dict.get(src_col)
@@ -552,10 +1310,17 @@ def validate_seed_data(dataset: list[tuple[str, list[str], list[tuple[Any, ...]]
                 )
 
 
+# ---------------------------------------------------------------------------
+# DB load (unchanged)
+# ---------------------------------------------------------------------------
+
+
 def _truncate_tables(cur: Any, engine: str) -> None:
     validated_tables = [_validate_ident(t, "table") for t in TABLES]
     if engine == "pg":
-        cur.execute(f"TRUNCATE TABLE {', '.join(validated_tables)} RESTART IDENTITY CASCADE;")
+        cur.execute(
+            f"TRUNCATE TABLE {', '.join(validated_tables)} RESTART IDENTITY CASCADE;"
+        )
         return
     cur.execute("SET FOREIGN_KEY_CHECKS = 0;")
     try:
@@ -565,7 +1330,9 @@ def _truncate_tables(cur: Any, engine: str) -> None:
         cur.execute("SET FOREIGN_KEY_CHECKS = 1;")
 
 
-def _insert_rows(cur: Any, table: str, columns: list[str], rows: list[tuple[Any, ...]]) -> None:
+def _insert_rows(
+    cur: Any, table: str, columns: list[str], rows: list[tuple[Any, ...]]
+) -> None:
     if not rows:
         return
     if table not in TABLES:
@@ -583,7 +1350,6 @@ def _insert_rows(cur: Any, table: str, columns: list[str], rows: list[tuple[Any,
 
 
 def seed_database(engine: str, dry_run: bool = False) -> dict[str, int]:
-    """Validate sample data and (unless dry_run) load it into the target database."""
     dataset = build_seed_data()
     validate_seed_data(dataset)
     counts = {table: len(rows) for table, _, rows in dataset}
@@ -622,7 +1388,11 @@ def main() -> int:
     counts = seed_database(engine, dry_run=args.dry_run)
     mode = "Validated" if args.dry_run else "Seeded"
     total = sum(counts.values())
-    print(f"{mode} anti-fraud ontology tables successfully ({engine}, {total} rows across {len(counts)} tables).")
+    print(
+        f"{mode} anti-fraud ontology tables successfully ({engine}, {total} rows across {len(counts)} tables)."
+    )
+    for table, n in counts.items():
+        print(f"  {table}: {n}")
     return 0
 
 

@@ -1,0 +1,33 @@
+Device:
+  label: Device
+  plural: Devices
+  extends:
+    - Thing
+  description: A computing or mobile device used to initiate or authorize a transaction.
+  featured:
+    - name
+    - deviceFingerprint
+    - imei
+    - macAddress
+  properties:
+    deviceFingerprint:
+      label: Device fingerprint
+      type: identifier
+      matchable: true
+    imei:
+      label: IMEI
+      type: identifier
+      matchable: true
+    macAddress:
+      label: MAC address
+      type: identifier
+      matchable: true
+    deviceType:
+      label: Device type
+      type: string
+    portNumber:
+      label: Port number
+      type: string
+    deviceMachineNumber:
+      label: Device machine number
+      type: string

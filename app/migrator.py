@@ -1,27 +1,20 @@
 # app/migrator.py
 """
-Deterministic PostgreSQL → Memgraph migration runner.
+Deterministic RDBMS (PostgreSQL / MySQL) → Memgraph migration runner.
 
-Two load paths exist:
-
-1. Primary path  — spawns the external `structured2graph` CLI in a subprocess.
-                   If it fails (missing procedure, non-zero exit), we fall through.
-2. Fallback path — `_load_from_yaml_config()` reads the graph YAML config directly,
-                   pulls the source tables from PostgreSQL, builds nodes/edges in
-                   Python, and writes them into Memgraph via the Neo4j driver.
-
-The YAML fallback is intentionally self-contained so it works even when the
-external migrator is unavailable or has drifted from the current schema.
+Reads the graph YAML config (`config/antifraud_graph.yaml`), pulls the source
+tables from PostgreSQL or MySQL, builds nodes and edges in Python, and writes
+them into Memgraph via the Neo4j driver.
 """
 
 import argparse
 import logging
 import os
 import re
-import subprocess
+import time
 import uuid
 from collections import defaultdict, deque
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -102,51 +95,6 @@ def _resolve_source_db_type() -> str:
     if raw in ("mysql", "mariadb"):
         return "mysql"
     raise ValueError(f"Unsupported SOURCE_DB_TYPE: {raw!r}")
-
-
-def _build_env(graph_config_path: Path) -> dict[str, str]:
-    """Build the environment handed to the structured2graph subprocess."""
-    env = os.environ.copy()
-    source_db_type = _resolve_source_db_type()
-
-    # Restrict to deterministic mode: strip LLM env vars so structured2graph
-    # never attempts LLM calls or fails on custom provider aliases (e.g. bigmodel).
-    for llm_key in (
-        "LLM_PROVIDER",
-        "LLM_MODEL",
-        "LLM_BASE_URL",
-        "OPENAI_BASE_URL",
-        "OPENAI_API_KEY",
-        "LLM_API_KEY",
-    ):
-        env.pop(llm_key, None)
-
-    env.update(
-        {
-            "SOURCE_DB_TYPE": source_db_type,
-            "SQL2MG_STRATEGY": STRATEGY,
-            # PostgreSQL source
-            "POSTGRES_HOST": settings.postgres_host,
-            "POSTGRES_PORT": str(settings.postgres_port),
-            "POSTGRES_DATABASE": settings.db_name,
-            "POSTGRES_USER": settings.postgres_user,
-            "POSTGRES_PASSWORD": settings.postgres_password,
-            "POSTGRES_SCHEMA": settings.postgres_schema,
-            # MySQL source (if configured via env, defaulting to docker-compose values)
-            "MYSQL_HOST": os.getenv("MYSQL_HOST", "localhost"),
-            "MYSQL_PORT": os.getenv("MYSQL_PORT", "3306"),
-            "MYSQL_DATABASE": os.getenv("MYSQL_DATABASE", "antifraud"),
-            "MYSQL_USER": os.getenv("MYSQL_USER", "antifraud"),
-            "MYSQL_PASSWORD": os.getenv("MYSQL_PASSWORD", "antifraud"),
-            # Memgraph target
-            "MEMGRAPH_URL": settings.memgraph_url,
-            "MEMGRAPH_USERNAME": settings.memgraph_username,
-            "MEMGRAPH_PASSWORD": settings.memgraph_password,
-            # Graph definition
-            "GRAPH_CONFIG_PATH": str(graph_config_path),
-        }
-    )
-    return env
 
 
 # ---------------------------------------------------------------------------
@@ -510,6 +458,12 @@ def _build_edges_for_spec(
         _validate_ident(p, "relationship property")
         for p in (r_spec.get("properties") or [])
     ]
+    rel_ftm_prop_map = {
+        _validate_ident(k, "relationship ftm property"): _validate_ident(
+            v, "relationship ftm source column"
+        )
+        for k, v in (r_spec.get("ftm_properties") or {}).items()
+    }
 
     from_spec = node_spec_by_table.get(from_table, {"id_column": "id"})
     to_spec = node_spec_by_table.get(to_table, {"id_column": "id"})
@@ -556,9 +510,13 @@ def _build_edges_for_spec(
             )
             # All edge properties come from the join row.
             e_props: dict[str, Any] = {"_edge_id": edge_id}
+            e_ftm_props: dict[str, Any] = {}
             for p in rel_prop_cols:
                 if p in src_row and src_row[p] is not None:
                     e_props[p] = src_row[p]
+            for ftm_key, src_col in rel_ftm_prop_map.items():
+                if src_col in src_row and src_row[src_col] is not None:
+                    e_ftm_props[ftm_key] = src_row[src_col]
 
             edges.append(
                 {
@@ -566,6 +524,7 @@ def _build_edges_for_spec(
                     "dst_gid": dst_gid,
                     "edge_id": edge_id,
                     "props": e_props,
+                    "ftm_props": e_ftm_props,
                 }
             )
         return rel_type, from_label, to_label, edges
@@ -613,6 +572,7 @@ def _build_edges_for_spec(
                         "dst_gid": dst_gid,
                         "edge_id": edge_id,
                         "props": e_props,
+                        "ftm_props": {},
                     }
                 )
     else:
@@ -651,6 +611,7 @@ def _build_edges_for_spec(
                         "dst_gid": dst_gid,
                         "edge_id": edge_id,
                         "props": e_props,
+                        "ftm_props": {},
                     }
                 )
             else:
@@ -688,6 +649,7 @@ def _build_edges_for_spec(
                             "dst_gid": dst_gid,
                             "edge_id": edge_id,
                             "props": e_props,
+                        "ftm_props": {},
                         }
                     )
 
@@ -787,6 +749,12 @@ def _load_from_yaml_config(
                 _validate_ident(p, "node property")
                 for p in (n_spec.get("properties") or [])
             ]
+            ftm_prop_map = {
+                _validate_ident(k, "ftm property"): _validate_ident(
+                    v, "ftm source column"
+                )
+                for k, v in (n_spec.get("ftm_properties") or {}).items()
+            }
             node_spec_by_table[table] = n_spec
 
             prepared: list[dict[str, Any]] = []
@@ -798,14 +766,20 @@ def _load_from_yaml_config(
                 )
                 gid = str(gid_val)
                 props: dict[str, Any] = {"_gid": gid}
+                ftm_props: dict[str, Any] = {}
                 for p in prop_cols:
                     if p in raw and raw[p] is not None:
                         props[p] = raw[p]
+                for ftm_key, src_col in ftm_prop_map.items():
+                    if src_col in raw and raw[src_col] is not None:
+                        ftm_props[ftm_key] = raw[src_col]
                 # Always carry the id even if not listed in `properties`.
                 if id_col not in props and raw.get(id_col) is not None:
                     props[id_col] = raw[id_col]
 
-                prepared.append({"gid": gid, "props": props, "raw": raw})
+                prepared.append(
+                    {"gid": gid, "props": props, "ftm_props": ftm_props, "raw": raw}
+                )
 
                 # id_column map: one entry per row, no dupes possible.
                 lookup_by_table_col[(table, id_col)][str(gid_val)] = gid
@@ -848,8 +822,22 @@ def _load_from_yaml_config(
         driver = GraphDatabase.driver(settings.memgraph_url, auth=auth)
 
         with driver.session() as session:
-            _truncate_memgraph(session, log_path, tail_lines)
-            _create_indexes(session, node_specs, rel_specs, log_path, tail_lines)
+            for attempt in range(5):
+                try:
+                    _truncate_memgraph(session, log_path, tail_lines)
+                    _create_indexes(session, node_specs, rel_specs, log_path, tail_lines)
+                    break
+                except Exception as exc:
+                    if "TransientError" in type(exc).__name__ and attempt < 4:
+                        _append_log(
+                            log_path,
+                            tail_lines,
+                            f"Memgraph TransientError (attempt {attempt + 1}/5), retrying in 2s: {exc}",
+                            level="WARNING",
+                        )
+                        time.sleep(2)
+                        continue
+                    raise
 
             # -- Nodes --
             total_nodes = 0
@@ -857,7 +845,7 @@ def _load_from_yaml_config(
                 table = _validate_ident(n_spec["table"], "node table")
                 label = _validate_ident(n_spec["label"], "node label")
                 batch = [
-                    {"gid": item["gid"], "props": item["props"]}
+                    {"gid": item["gid"], "props": item["props"], "ftm_props": item["ftm_props"]}
                     for item in prepared_nodes_by_table.get(table, [])
                 ]
                 if not batch:
@@ -867,7 +855,7 @@ def _load_from_yaml_config(
                         f"""
                         UNWIND $rows AS row
                         MERGE (n:{label} {{_gid: row.gid}})
-                        SET n += row.props
+                        SET n += row.ftm_props
                         """,
                         rows=chunk,
                     ).consume()
@@ -884,7 +872,7 @@ def _load_from_yaml_config(
                             MATCH (a:{from_label} {{_gid: edge.src_gid}}),
                                   (b:{to_label} {{_gid: edge.dst_gid}})
                             MERGE (a)-[r:{rel_type} {{_edge_id: edge.edge_id}}]->(b)
-                            SET r += edge.props
+                            SET r += edge.ftm_props
                             """,
                             edges=chunk,
                         ).consume()
@@ -922,16 +910,12 @@ def _load_from_yaml_config(
 # ---------------------------------------------------------------------------
 def run_migration(strategy: str = "deterministic", mode: str = "automatic") -> dict:
     """
-    Run one migration job.
-
-    Primary attempt: spawn `structured2graph`. If it fails (either exit code != 0
-    or the 'migrate.postgresql' procedure is missing), fall back to the
-    YAML-driven loader in this module.
+    Run one deterministic migration job using the YAML-driven loader
+    (`_load_from_yaml_config` + `_build_edges_for_spec`).
 
     Returns a job dict which is also stored in the global `JOBS` registry.
     """
     graph_config_path = _resolve_graph_config_path()
-    env = _build_env(graph_config_path)
 
     logger.info(
         "Starting migration job: strategy=%s mode=%s config=%s",
@@ -942,62 +926,24 @@ def run_migration(strategy: str = "deterministic", mode: str = "automatic") -> d
 
     job_id = uuid.uuid4().hex
     log_path = LOG_DIR / f"migrate_{job_id}.log"
-    cmd = [
-        "structured2graph",
-        "--mode",
-        mode,
-        "--strategy",
-        STRATEGY,
-        "--meta-graph",
-        "reset",
-        "--log-level",
-        "INFO",
-    ]
     started = datetime.now()
     tail_lines: deque[str] = deque()
 
-    logger.info("Running migration job command: %s", " ".join(cmd))
+    # Ensure log file exists before appending.
+    log_path.write_text("", encoding="utf-8")
 
-    # Stream the subprocess stdout to both the on-disk log and the tail buffer.
-    with open(log_path, "w", encoding="utf-8") as logf:
-        proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-            env=env,
+    try:
+        returncode = _load_from_yaml_config(graph_config_path, log_path, tail_lines)
+    except Exception as exc:
+        logger.exception("YAML loader crashed: %s", exc)
+        _append_log(
+            log_path,
+            tail_lines,
+            f"YAML loader crashed: {exc}",
+            level="ERROR",
         )
-        assert proc.stdout is not None
-        for line in proc.stdout:
-            logf.write(line)
-            tail_lines.append(line)
-            while len("".join(tail_lines)) > MAX_TAIL_CHARS * 2 and len(tail_lines) > 1:
-                tail_lines.popleft()
-        proc.wait()
-
-    returncode = proc.returncode
+        returncode = 1
     log_tail = _format_tail(tail_lines, MAX_TAIL_CHARS)
-
-    # Fallback triggers: non-zero exit OR the specific "no procedure" error.
-    if (
-        "There is no procedure named 'migrate.postgresql'." in log_tail
-        or returncode != 0
-    ):
-        try:
-            returncode = _load_from_yaml_config(graph_config_path, log_path, tail_lines)
-        except Exception as exc:
-            # _load_from_yaml_config is supposed to catch everything, but be
-            # paranoid — we never want to leak an exception out of run_migration.
-            logger.exception("YAML fallback loader crashed: %s", exc)
-            _append_log(
-                log_path,
-                tail_lines,
-                f"YAML fallback loader crashed: {exc}",
-                level="ERROR",
-            )
-            returncode = 1
-        log_tail = _format_tail(tail_lines, MAX_TAIL_CHARS)
 
     # Record the job for later inspection via get_job(job_id).
     JOBS[job_id] = {

@@ -167,10 +167,10 @@
       <h2 id="secQueries">Graph & Fraud Queries</h2>
       <div id="queryBtnGroup" class="btn-row">
         <button data-query="full" class="action-btn active" onclick="loadFullGraph(this)">Full Graph</button>
-        <button data-query="top-src-dst" class="action-btn" onclick="runPresetCypher('top-src-dst', this)">Top 10 Source-to-Destination</button>
-        <button data-query="top-passthrough" class="action-btn" onclick="runPresetCypher('top-passthrough', this)">Top 10 Pass-Through Accounts</button>
-        <button data-query="impossible-travel" class="action-btn" onclick="runPresetCypher('impossible-travel', this)">Impossible Travel (3 Currencies / 6m)</button>
-        <button data-query="high-risk-clearing" class="action-btn" onclick="runPresetCypher('high-risk-clearing', this)">Top 10 High-Risk Clearing</button>
+        <button data-query="circular-src-dst" class="action-btn" onclick="runPresetCypher('circular-src-dst', this)">Circular Source-to-Destination</button>
+        <button data-query="top-passthrough" class="action-btn" onclick="runPresetCypher('top-passthrough', this)">Pass-Through Accounts</button>
+        <button data-query="smurfing" class="action-btn" onclick="runPresetCypher('smurfing', this)">Smurfing Accounts</button>
+        <button data-query="layer-chain" class="action-btn" onclick="runPresetCypher('layer-chain', this)">High-Risk Layer Chains</button>
       </div>
     </div>
 
@@ -256,10 +256,10 @@ LIMIT 100</textarea>
         backendUnreachable: "Backend Unreachable",
         secQueries: "Graph & Fraud Queries",
         btnFull: "Full Graph",
-        btnTopSrcDst: "Top 3 Source-to-Destination",
-        btnTopPassthrough: "Pass-Through Accounts",
-        btnImpossibleTravel: "Impossible Travel (3 CCY / 6m)",
-        btnHighRisk: "High-Risk Clearing",
+        btnCirSrcDst: "Circular Source-to-Destination",
+        btnTopPassthrough: "Pass-Through Hub Accounts",
+        btnSmurfing: "Smurfing Accounts",
+        btnHighRiskChain: "High-Risk Layer Chains",
         secLayout: "Layout Order",
         layoutUD: "Flow (UD)",
         layoutLR: "Flow (LR)",
@@ -294,10 +294,10 @@ LIMIT 100</textarea>
         backendUnreachable: "無法連線後端",
         secQueries: "圖譜與詐騙查詢",
         btnFull: "完整圖譜",
-        btnTopSrcDst: "Top 3 資金流向對",
-        btnTopPassthrough: "快進快出",
-        btnImpossibleTravel: "不可能移動（6分內3幣別）",
-        btnHighRisk: "高風險清算追蹤",
+        btnCirSrcDst: "循環資金流向對",
+        btnTopPassthrough: "中轉帳戶",
+        btnSmurfing: "蚂蚁搬家",
+        btnHighRiskChain: "高風險資金鏈路",
         secLayout: "版面排列順序",
         layoutUD: "縱向流向 (UD)",
         layoutLR: "橫向流向 (LR)",
@@ -332,10 +332,10 @@ LIMIT 100</textarea>
         backendUnreachable: "无法连接后端",
         secQueries: "图谱与欺诈查询",
         btnFull: "完整图谱",
-        btnTopSrcDst: "Top 3 资金流向对",
-        btnTopPassthrough: "快进快出账户",
-        btnImpossibleTravel: "不可能移动（6分内3币种）",
-        btnHighRisk: "高风险清算追踪",
+        btnCirSrcDst: "循环流向对",
+        btnTopPassthrough: "中转枢纽",
+        btnSmurfing: "螞蟻搬家",
+        btnHighRiskChain: "高风险资金链路",
         secLayout: "布局排列顺序",
         layoutUD: "纵向流向 (UD)",
         layoutLR: "横向流向 (LR)",
@@ -400,10 +400,10 @@ LIMIT 100</textarea>
       document.getElementById("titleText").textContent = t("headerTitle");
       document.getElementById("secQueries").textContent = t("secQueries");
       document.querySelector('#queryBtnGroup button[data-query="full"]').textContent = t("btnFull");
-      document.querySelector('#queryBtnGroup button[data-query="top-src-dst"]').textContent = t("btnTopSrcDst");
+      document.querySelector('#queryBtnGroup button[data-query="circular-src-dst"]').textContent = t("btnCirSrcDst");
       document.querySelector('#queryBtnGroup button[data-query="top-passthrough"]').textContent = t("btnTopPassthrough");
-      document.querySelector('#queryBtnGroup button[data-query="impossible-travel"]').textContent = t("btnImpossibleTravel");
-      document.querySelector('#queryBtnGroup button[data-query="high-risk-clearing"]').textContent = t("btnHighRisk");
+      document.querySelector('#queryBtnGroup button[data-query="smurfing"]').textContent = t("btnSmurfing");
+      document.querySelector('#queryBtnGroup button[data-query="layer-chain"]').textContent = t("btnHighRiskChain");
       document.getElementById("secLayout").textContent = t("secLayout");
       document.querySelector('#layoutBtnGroup button[data-layout="UD"]').textContent = t("layoutUD");
       document.querySelector('#layoutBtnGroup button[data-layout="LR"]').textContent = t("layoutLR");
@@ -471,16 +471,26 @@ LIMIT 100</textarea>
 
     const LABEL_COLORS = {
       Bank: "#3b82f6",
-      Account: "#10b981",
-      Transaction: "#f59e0b",
+      BankAccount: "#10b981",
+      Payment: "#f59e0b",
+      Contract: "#3b82f6",
+      CourtCase: "#8b5cf6",
+      Device: "#06b6d4",
+      Sanction: "#ef4444",
+      Person: "#ec4899",
       ClearingBatch: "#8b5cf6",
       ClearingRecord: "#06b6d4",
       FraudAssessment: "#ef4444"
     };
 
     const LABEL_LEVELS = {
-      Account: 0,
-      Transaction: 1,
+      BankAccount: 0,
+      Payment: 1,
+      Contract: 1,
+      CourtCase: 2,
+      Device: 2,
+      Sanction: 2,
+      Person: 1,
       ClearingRecord: 2,
       ClearingBatch: 3,
       Bank: 4,
@@ -492,84 +502,61 @@ LIMIT 100</textarea>
             RETURN a, r, b
             LIMIT 100`,
 
-            "top-src-dst": `MATCH (src:Account)-[r1:TRANSFERRED_TO]->(dst1:Account),
-              (src)-[r2:TRANSFERRED_TO]->(dst2:Account)
-            WHERE src <> dst1
-            AND src <> dst2
-            AND id(r1) < id(r2)
-            AND r1.ts IS NOT NULL
-            AND r2.ts IS NOT NULL
-            AND datetime(r2.ts) >= datetime(r1.ts)
-            AND datetime(r2.ts) <= datetime(r1.ts) + duration({hour: 2})
-            WITH src,
-            count(DISTINCT r1) + count(DISTINCT r2) AS burst_tx_count,
-            count(DISTINCT dst1) + count(DISTINCT dst2) AS distinct_targets,
-            sum(r1.amount) AS burst_amount
-            ORDER BY burst_tx_count DESC, distinct_targets DESC, burst_amount DESC
-            LIMIT 3
+            "circular-src-dst": `MATCH path = (a:BankAccount)-[r:PAYMENT*3..5]->(a)
+            WHERE ALL(rel IN r WHERE rel.date = '2026-11-20')
+              AND ALL(rel IN r WHERE toFloat(rel.amount) % 1 = 0)
+            WITH a, path, nodes(path) AS ns, nodes(path)[1..-1] AS middle
+            WHERE NOT a IN middle
+              AND size(middle) = size(apoc.coll.toSet(middle))
+              AND a.accountNumber = apoc.coll.min([n IN ns[0..-1] | n.accountNumber])
+            RETURN path`,
 
-            MATCH (src)-[r:TRANSFERRED_TO]->(dst:Account)
-            WHERE src <> dst
-            RETURN src, r, dst
-            ORDER BY r.ts ASC
-            LIMIT 100`,
+            "top-passthrough": `MATCH (src:BankAccount)-[in_p:PAYMENT]->(hub:BankAccount)
+            WHERE toFloat(in_p.amount) >= 30000
+            WITH hub,
+                collect(DISTINCT src) AS in_nodes,
+                collect(DISTINCT in_p) AS in_rels,
+                count(DISTINCT src) AS in_count
+            WHERE in_count >= 8
 
-            "top-passthrough": `MATCH (src:Account)-[t1:TRANSFERRED_TO]->(mid:Account)-[t2:TRANSFERRED_TO]->(dst:Account)
-            WHERE src <> dst
-            AND t1.ts IS NOT NULL
-            AND t2.ts IS NOT NULL
-            AND datetime(t2.ts) >= datetime(t1.ts)
-            AND datetime(t2.ts) <= datetime(t1.ts) + duration({minute: 1})
-            WITH mid,
-            count(*) AS chain_count,
-            collect(DISTINCT src.id) AS sources,
-            collect(DISTINCT dst.id) AS destinations
-            ORDER BY chain_count DESC
-            LIMIT 10
+            MATCH (hub)-[out_p:PAYMENT]->(dst:BankAccount)
+            WHERE toFloat(out_p.amount) >= 30000
+            WITH hub,
+                in_nodes,
+                in_rels,
+                in_count,
+                collect(DISTINCT dst) AS out_nodes,
+                collect(DISTINCT out_p) AS out_rels,
+                count(DISTINCT dst) AS out_count
+            WHERE out_count >= 8
 
-            MATCH (src:Account)-[t1:TRANSFERRED_TO]->(mid)-[t2:TRANSFERRED_TO]->(dst:Account)
-            WHERE src <> dst
-            AND t1.ts IS NOT NULL
-            AND t2.ts IS NOT NULL
-            AND datetime(t2.ts) >= datetime(t1.ts)
-            AND datetime(t2.ts) <= datetime(t1.ts) + duration({minute: 1})
-            RETURN src, t1, mid, t2, dst, chain_count, sources, destinations
-            LIMIT 25`,
+            RETURN hub, in_nodes, in_rels, out_nodes, out_rels;
+`,
 
             // Case C: impossible_travel — outgoing transfers within 6 minutes across >= 3 distinct currencies
-            "impossible-travel": `MATCH (src:Account)-[r1:TRANSFERRED_TO]->(dst1:Account),
-                  (src)-[r2:TRANSFERRED_TO]->(dst2:Account),
-                  (src)-[r3:TRANSFERRED_TO]->(dst3:Account)
-            WHERE r1.ts IS NOT NULL
-            AND r2.ts IS NOT NULL
-            AND r3.ts IS NOT NULL
-            AND datetime(r2.ts) >= datetime(r1.ts)
-            AND datetime(r3.ts) >= datetime(r2.ts)
-            AND datetime(r3.ts) <= datetime(r1.ts) + duration({minute: 6})
-            WITH src,
-                 [r1, r2, r3] AS window_edges,
-                 [dst1, dst2, dst3] AS window_targets
-            UNWIND window_edges AS e
-            WITH src, window_targets,
-                 collect(DISTINCT e) AS edges,
-                 collect(DISTINCT e.currency) AS currencies
-            WHERE size(currencies) >= 3
-            WITH src, edges, currencies, window_targets
-            UNWIND window_targets AS t
-            RETURN src,
-                   collect(DISTINCT t) AS targets,
-                   edges,
-                   size(currencies) AS distinct_currency_count,
-                   currencies
-            ORDER BY distinct_currency_count DESC
-            LIMIT 10`,
+            "smurfing": `MATCH (src:BankAccount)-[p:PAYMENT]->(dst:BankAccount)
+              WHERE toFloat(p.amount) >= 40000
+                AND toFloat(p.amount) < 50000
+              WITH dst,
+                  collect(DISTINCT src) AS senders,
+                  collect(p) AS payments,
+                  count(DISTINCT src) AS unique_senders,
+                  count(p) AS tx_count
+              WHERE unique_senders >= 3
+                AND tx_count >= 10
+              RETURN dst, senders, payments;`,
 
-            "high-risk-clearing": `MATCH p = (fa:FraudAssessment)<-[:HAS_FRAUD_ASSESSMENT]-(tx:Transaction)<-[cr:CLEARS_TRANSACTION]-(rec:ClearingRecord)-[ib:IN_CLEARING_BATCH]->(cb:ClearingBatch)-[sb:SETTLED_BY_BANK]->(bk:Bank)
-            WHERE coalesce(fa.risk_score, 0.0) >= 0.7
-            OR toUpper(coalesce(tx.status, '')) IN ['FLAGGED', 'BLOCKED', 'REVIEW']
-            RETURN p, fa, tx, cr, rec, ib, cb, bk
-            ORDER BY coalesce(fa.risk_score, 0.0) DESC
-            LIMIT 10`
+            "layer-chain": `MATCH path = (start:BankAccount)-[ps:PAYMENT*5..7]->(end:BankAccount)
+              WHERE toFloat(head(ps).amount) >= 40000
+                AND ALL(p IN ps WHERE toFloat(p.amount) >= 40000)
+                AND ALL(idx IN range(0, size(ps) - 2) WHERE
+                      toFloat(ps[idx + 1].amount) <= toFloat(ps[idx].amount)
+                      AND ps[idx + 1].date >= ps[idx].date
+                    )
+                AND ALL(n IN nodes(path) WHERE size([x IN nodes(path) WHERE x = n]) = 1)
+              RETURN path
+              LIMIT 10;
+`
     };
 
     const nodesDS = new vis.DataSet([]);
@@ -744,7 +731,7 @@ LIMIT 100</textarea>
       const labels = rawNodes.map((n) => n.label);
       const isAccountTransferFlow =
         sortedEdges.some((e) => e.type === "TRANSFERRED_TO") &&
-        labels.every((l) => l === "Account");
+        labels.every((l) => l === "BankAccount");
 
       if (isAccountTransferFlow) {
         const chronoLevels = computeChronologicalLevels(rawNodes, sortedEdges);

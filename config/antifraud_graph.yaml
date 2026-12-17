@@ -4,11 +4,25 @@ migration:
   mode: automatic
   source_db_type: mysql
   schema: onto
+  ftm_model_path: ./models   # only Device.yaml
+
+schemata:
+  BankAccount:  BankAccount
+  Contract:     Contract
+  CourtCase:    CourtCase
+  Device:       Device           # custom extension of Thing (only non-standard schema)
+  Sanction:     Sanction
+  Person:       Person
+  Payment:      Payment          # edge schema (BankAccount → BankAccount)
 
 nodes:
+  # ------------------------------------------------------------------
+  # af_account → BankAccount (inherits Asset → Thing, Value)
+  # ------------------------------------------------------------------
   - table: af_account
-    label: Account
+    label: BankAccount
     id_column: id
+    ftm_schema: BankAccount
     unique_constraints:
       - [source_table, source_unique_id, account_role]
     indexes:
@@ -25,20 +39,58 @@ nodes:
       - account_class
       - account_parent_class
       - account_role
+      - application_id
+      - subject_id
       - account_number
       - account_name
       - account_type
       - account_status
+      - account_attribute
       - account_currency
+      - account_open_time
+      - account_cancellation_time
+      - account_province
+      - account_city
+      - account_area
+      - account_remark
+      - account_open_ip_address
+      - account_subject_name
+      - risk_property
+      - itself_uses
       - card_number
+      - card_type
+      - card_binding_time
+      - card_unbinding_time
       - issuer_bank_id
       - issuer_bank_name
+      - deposit_bank_branch
+      - deposit_bank_branch_code
+      - online_pay_company_name
+      - online_pay_company_id
+      - opn_ins_id
+      - opn_ins_name
       - record_id
       - partition_date
+    ftm_properties:
+      name: account_name
+      accountNumber: account_number
+      bankName: issuer_bank_name
+      accountType: account_type
+      currency: account_currency
+      openingDate: account_open_time
+      closingDate: account_cancellation_time
+      notes: account_remark
+      address: account_city
+      bankAddress: deposit_bank_branch
+      summary: account_attribute
 
+  # ------------------------------------------------------------------
+  # af_application → Contract (inherits Thing)
+  # ------------------------------------------------------------------
   - table: af_application
-    label: Application
+    label: Contract
     id_column: id
+    ftm_schema: Contract
     unique_constraints:
       - [source_table, source_unique_id]
     indexes:
@@ -48,12 +100,17 @@ nodes:
       - account_id
       - subject_id
       - case_id
+      - original_application_ref
     properties:
       - id
       - source_table
       - source_unique_id
       - application_class
       - application_parent_class
+      - account_id
+      - subject_id
+      - case_id
+      - original_application_ref
       - application_no
       - application_time
       - audit_time
@@ -62,12 +119,36 @@ nodes:
       - application_type
       - emergency_level
       - batch_no
+      - send_date
+      - query_flag
+      - stop_payment_flag
+      - police_flag
+      - measure_flag
+      - applied_balance
+      - obligee_name
+      - summons_number
+      - feedback_org_name
+      - punishment_id_number
+      - abnormal_check_result
+      - remark
       - record_id
       - partition_date
+    ftm_properties:
+      contractNumber: application_no
+      dateSigned: application_time
+      contractType: application_type
+      title: application_no
+      status: emergency_level
+      notes: remark
+      description: abnormal_check_result
 
+  # ------------------------------------------------------------------
+  # af_case → CourtCase (inherits Thing)
+  # ------------------------------------------------------------------
   - table: af_case
-    label: Case
+    label: CourtCase
     id_column: id
+    ftm_schema: CourtCase
     unique_constraints:
       - case_number
     indexes:
@@ -82,10 +163,17 @@ nodes:
       - case_type
       - record_id
       - partition_date
+    ftm_properties:
+      caseNumber: case_number
+      type: case_type
 
+  # ------------------------------------------------------------------
+  # af_device → Device (custom extension of Thing in ./models/Device.yaml)
+  # ------------------------------------------------------------------
   - table: af_device
     label: Device
     id_column: id
+    ftm_schema: Device
     unique_constraints:
       - [source_table, source_unique_id]
     indexes:
@@ -93,7 +181,6 @@ nodes:
       - device_id
       - device_mac
       - device_imei
-      - device_ip
       - application_id
     properties:
       - id
@@ -101,18 +188,32 @@ nodes:
       - source_unique_id
       - device_class
       - device_tags
+      - application_id
       - device_id
       - device_type
       - device_mac
       - device_imei
       - terminal_number
-      - device_ip
+      - port_number
+      - device_machine_number
       - record_id
       - partition_date
+    ftm_properties:
+      name: terminal_number
+      deviceFingerprint: device_id
+      imei: device_imei
+      macAddress: device_mac
+      deviceType: device_type
+      portNumber: port_number
+      machineNumber: device_machine_number
 
+  # ------------------------------------------------------------------
+  # af_measure → Sanction (inherits Interval)
+  # ------------------------------------------------------------------
   - table: af_measure
-    label: Measure
+    label: Sanction
     id_column: id
+    ftm_schema: Sanction
     unique_constraints:
       - [source_table, source_unique_id]
     indexes:
@@ -128,6 +229,9 @@ nodes:
       - source_unique_id
       - measure_class
       - measure_parent_class
+      - application_id
+      - account_id
+      - subject_id
       - measure_type
       - measure_account_number
       - measure_card_number
@@ -136,12 +240,45 @@ nodes:
       - measure_start_time
       - measure_end_time
       - measure_dept_name
+      - measure_remark
+      - freeze_flag
+      - freeze_type
+      - freeze_balance
+      - frozed_balance
+      - freeze_start_time
+      - freeze_end_time
+      - case_document_id
+      - suspension_amount
+      - unfreeze_balance
+      - withdrawal_time
+      - control_date
+      - control_period
+      - failure_cause
+      - extend_remark
       - record_id
       - partition_date
+    ftm_properties:
+      entity: subject_id
+      program: measure_type
+      provisions: freeze_type
+      startDate: measure_start_time
+      endDate: measure_end_time
+      listingDate: control_date
+      authority: measure_dept_name
+      authorityId: case_document_id
+      reason: measure_remark
+      status: freeze_flag
+      duration: control_period
+      description: failure_cause
+      recordId: record_id
 
+  # ------------------------------------------------------------------
+  # af_subject → Person (inherits LegalEntity → Thing)
+  # ------------------------------------------------------------------
   - table: af_subject
-    label: Subject
+    label: Person
     id_column: id
+    ftm_schema: Person
     unique_constraints:
       - [source_table, source_unique_id, subject_role]
     indexes:
@@ -159,54 +296,42 @@ nodes:
       - party_type
       - person_name
       - telephone_number
+      - resident_tel_number
+      - work_tel_number
+      - resident_address
+      - work_address
+      - work_company_name
+      - email_address
       - credential_type
       - credential_number
       - organization_name
+      - business_license_number
+      - legal_representative_name
       - record_id
       - partition_date
-
-  - table: af_transaction
-    label: Transaction
-    id_column: id
-    unique_constraints:
-      - [source_table, source_unique_id]
-    indexes:
-      - id
-      - transaction_serial
-      - transaction_date
-      - transaction_amount
-      - transaction_status
-      - transaction_type
-      - application_id
-      - from_account_id
-      - to_account_id
-      - device_id
-    properties:
-      - id
-      - source_table
-      - source_unique_id
-      - record_class
-      - record_parent_class
-      - transaction_serial
-      - transaction_date
-      - transaction_time
-      - transaction_amount
-      - transfer_amount
-      - transaction_status
-      - transaction_type
-      - trans_currency
-      - transaction_ip
-      - record_id
-      - partition_date
+    ftm_properties:
+      name: person_name
+      phone: telephone_number
+      email: email_address
+      idNumber: credential_number
+      address: resident_address
+      notes: work_address
+      biography: work_company_name
+      position: subject_role
+      classification: party_type
 
 relationships:
-  # Direct fund-flow edge for multi-hop path & cycle analytics
-  - type: TRANSFERRED_TO
+  # ------------------------------------------------------------------
+  # Payment (edge only): BankAccount → BankAccount via af_transaction
+  # Mode 1 in migrator.py (from_column/to_column are FKs on source_table).
+  # ------------------------------------------------------------------
+  - type: PAYMENT
     source_table: af_transaction
     from_table: af_account
     from_column: from_account_id
     to_table: af_account
     to_column: to_account_id
+    ftm_edge: Payment
     indexes:
       - transaction_date
       - transaction_amount
@@ -214,105 +339,140 @@ relationships:
     properties:
       - id
       - transaction_serial
+      - trans_serial_number
       - transaction_date
       - transaction_time
       - transaction_amount
       - transfer_amount
       - trans_currency
-      - transaction_type
       - transaction_status
+      - transaction_type
+      - payment_type
+      - transaction_ip
+      - transaction_mac
+      - transaction_device_code
+      - transaction_address
+      - transaction_remark
+      - application_id
+      - device_id
+      - record_id
+    ftm_properties:
+      amount: transaction_amount
+      date: transaction_date
+      currency: trans_currency
+      sequenceNumber: transaction_serial
+      transactionNumber: trans_serial_number
+      purpose: transaction_remark
+      programme: payment_type
+      payerAccount: from_account_id
+      beneficiaryAccount: to_account_id
+      contract: application_id
+      description: transaction_address
+      notes: transaction_remark
+      recordId: record_id
 
-  # Account links
-  - type: BELONGS_TO_APPLICATION
-    from_table: af_account
-    from_column: application_id
-    to_table: af_application
-    to_column: id
-
-  - type: OWNED_BY_SUBJECT
-    from_table: af_account
-    from_column: subject_id
-    to_table: af_subject
-    to_column: id
-
-  # Application links
-  - type: TARGETS_ACCOUNT
-    from_table: af_application
-    from_column: account_id
+  # ------------------------------------------------------------------
+  # Standard FtM Edges (aligned with FtM edge source → target)
+  # ------------------------------------------------------------------
+  - type: OWNERSHIP
+    from_table: af_subject
+    from_column: id
     to_table: af_account
-    to_column: id
+    to_column: subject_id
+    ftm_edge: Ownership
+    ftm_properties:
+      owner: from_table
+      asset: to_table
 
-  - type: INITIATED_BY_SUBJECT
-    from_table: af_application
-    from_column: subject_id
-    to_table: af_subject
-    to_column: id
-
-  - type: BELONGS_TO_CASE
+  - type: COURT_CASE_PARTY
     from_table: af_application
     from_column: case_id
     to_table: af_case
     to_column: id
+    ftm_edge: CourtCaseParty
+    ftm_properties:
+      party: from_table
+      case: to_table
 
-  - type: REFERENCES_APPLICATION
+  # ------------------------------------------------------------------
+  # Domain-labeled UnknownLink Edges (FtM-compatible fallback links)
+  # ------------------------------------------------------------------
+  - type: ACCOUNT_APPLICATION
+    from_table: af_account
+    from_column: application_id
+    to_table: af_application
+    to_column: id
+    ftm_edge: UnknownLink
+    ftm_properties:
+      subject: from_table
+      object: to_table
+
+  - type: CONTRACT_TARGET_ACCOUNT
+    from_table: af_application
+    from_column: account_id
+    to_table: af_account
+    to_column: id
+    ftm_edge: UnknownLink
+    ftm_properties:
+      subject: from_table
+      object: to_table
+
+  - type: CONTRACT_SUBJECT
+    from_table: af_application
+    from_column: subject_id
+    to_table: af_subject
+    to_column: id
+    ftm_edge: UnknownLink
+    ftm_properties:
+      subject: from_table
+      object: to_table
+
+  - type: ORIGINAL_APPLICATION
     from_table: af_application
     from_column: original_application_ref
     to_table: af_application
     to_column: id
+    ftm_edge: UnknownLink
+    ftm_properties:
+      subject: from_table
+      object: to_table
 
-  # Device links
-  - type: USED_IN_APPLICATION
+  - type: USES_DEVICE
     from_table: af_device
     from_column: application_id
     to_table: af_application
     to_column: id
+    ftm_edge: UnknownLink
+    ftm_properties:
+      subject: from_table
+      object: to_table
 
-  # Measure links
-  - type: ORDERED_BY_APPLICATION
+  - type: SANCTIONS_CONTRACT
     from_table: af_measure
     from_column: application_id
     to_table: af_application
     to_column: id
+    ftm_edge: UnknownLink
+    ftm_properties:
+      subject: from_table
+      object: to_table
 
-  - type: APPLIED_TO_ACCOUNT
+  - type: SANCTIONS_ACCOUNT
     from_table: af_measure
     from_column: account_id
     to_table: af_account
     to_column: id
+    ftm_edge: UnknownLink
+    ftm_properties:
+      subject: from_table
+      object: to_table
 
-  - type: HANDLED_BY_SUBJECT
+  - type: SANCTIONS_PERSON
     from_table: af_measure
     from_column: subject_id
     to_table: af_subject
     to_column: id
-
-  # Transaction links
-  - type: SENT_TRANSACTION
-    from_table: af_account
-    from_column: id
-    to_table: af_transaction
-    to_column: from_account_id
-
-  - type: RECEIVED_TRANSACTION
-    from_table: af_account
-    from_column: id
-    to_table: af_transaction
-    to_column: to_account_id
-
-  - type: COUNTERPARTY_TRANSACTION
-    from_table: af_transaction
-    from_column: counterparty_account_id
-    to_table: af_account
-    to_column: id
-
-  - type: TRANSACTION_IN_APPLICATION
-    from_table: af_transaction
-    from_column: application_id
-    to_table: af_application
-    to_column: id
-
-  - type: EXECUTED_ON_DEVICE
-    from_table: af_transaction
-    from_column: device_id
-    to_table: af_device
-    to_column: id
+    ftm_edge: UnknownLink
+    ftm_properties:
+      subject: from_table
+      object: to_table

@@ -1,12 +1,13 @@
 # antifraud_proto/app.py
 from __future__ import annotations
 
+import os
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query as QueryParam
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
-from neo4j import GraphDatabase, basic_auth
+from neo4j import GraphDatabase, Query as CypherQuery, basic_auth
 from neo4j.graph import Node, Relationship
 from pydantic import BaseModel, Field
 from starlette.requests import Request
@@ -21,9 +22,14 @@ app = FastAPI(title="Anti-Fraud Memgraph Explorer Prototype", version="0.1.0")
 templates = Jinja2Templates(directory="app/templates")
 
 
+QUERY_TIMEOUT_SECONDS = float(os.getenv("QUERY_TIMEOUT_SECONDS", "15"))
+
+
 def _get_driver():
     auth = basic_auth(MEMGRAPH_USER, MEMGRAPH_PASSWORD) if MEMGRAPH_USER else None
-    return GraphDatabase.driver(MEMGRAPH_URI, auth=auth)
+    return GraphDatabase.driver(
+        MEMGRAPH_URI, auth=auth, connection_timeout=QUERY_TIMEOUT_SECONDS
+    )
 
 
 def _serialize_prop(val: Any) -> Any:
@@ -113,14 +119,20 @@ def _extract_graph_from_records(records: list[dict[str, Any]]) -> dict[str, Any]
     }
 
 
-def _run_cypher(cypher: str, params: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def _run_cypher(
+    cypher: str,
+    params: dict[str, Any] | None = None,
+    timeout: float | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     driver = _get_driver()
     try:
         with driver.session() as session:
-            result = session.run(cypher, parameters=params or {})
+            result = session.run(
+                CypherQuery(cypher, timeout=timeout or QUERY_TIMEOUT_SECONDS),
+                parameters=params or {},
+            )
             records = [dict(r) for r in result]
-            graph_data = _extract_graph_from_records(records)
-            return records, graph_data
+            return records, _extract_graph_from_records(records)
     finally:
         driver.close()
 
@@ -151,20 +163,27 @@ def health():
         _run_cypher("RETURN 1 AS ok")
         return {"status": "ok", "memgraph_url": MEMGRAPH_URI}
     except Exception as exc:
-        raise HTTPException(status_code=503, detail=f"Memgraph unreachable: {exc}") from exc
+        raise HTTPException(
+            status_code=503, detail=f"Memgraph unreachable: {exc}"
+        ) from exc
 
 
 @app.get("/api/graph")
-def get_graph(limit: int = Query(default=250, ge=1, le=2000)):
+def get_graph(
+    limit: int = QueryParam(default=200, ge=1, le=1000),
+    timeout: float = QueryParam(default=5.0, gt=0, le=60),
+):
     cypher = """
     MATCH (a)-[r]->(b)
     RETURN a, r, b
     LIMIT $limit
     """
     try:
-        _, graph = _run_cypher(cypher, {"limit": limit})
+        _, graph = _run_cypher(cypher, {"limit": limit}, timeout=timeout)
         if not graph["nodes"]:
-            _, fallback_graph = _run_cypher("MATCH (n) RETURN n LIMIT $limit", {"limit": limit})
+            _, fallback_graph = _run_cypher(
+                "MATCH (n) RETURN n LIMIT $limit", {"limit": limit}
+            )
             return fallback_graph
         return graph
     except Exception as exc:
@@ -188,9 +207,21 @@ def run_custom_query(payload: CypherRequest):
             row = {}
             for k, v in rec.items():
                 if isinstance(v, Node):
-                    row[k] = {"_label": list(v.labels), **{pk: _serialize_prop(pv) for pk, pv in dict(v.items()).items()}}
+                    row[k] = {
+                        "_label": list(v.labels),
+                        **{
+                            pk: _serialize_prop(pv)
+                            for pk, pv in dict(v.items()).items()
+                        },
+                    }
                 elif isinstance(v, Relationship):
-                    row[k] = {"_type": v.type, **{pk: _serialize_prop(pv) for pk, pv in dict(v.items()).items()}}
+                    row[k] = {
+                        "_type": v.type,
+                        **{
+                            pk: _serialize_prop(pv)
+                            for pk, pv in dict(v.items()).items()
+                        },
+                    }
                 elif hasattr(v, "nodes") and hasattr(v, "relationships"):
                     row[k] = f"Path(nodes={len(v.nodes)}, rels={len(v.relationships)})"
                 else:
@@ -206,30 +237,32 @@ def run_custom_query(payload: CypherRequest):
 @app.get("/api/fraud/{scenario}")
 def run_fraud_scenario(scenario: str):
     if scenario == "cycles":
-        # 2-to-5 hop circular fund transfers among accounts
+        # 3-hop circular fund transfers among bank accounts
         cypher = """
-        MATCH p = (a1:Account)-[t1:TRANSFERRED_TO]->(a2:Account)-[t2:TRANSFERRED_TO]->(a3:Account)-[t3:TRANSFERRED_TO]->(a1)
+        MATCH p = (a1:BankAccount)-[t1:Payment]->(a2:BankAccount)-[t2:Payment]->(a3:BankAccount)-[t3:Payment]->(a1)
         RETURN p, a1, t1, a2, t2, a3, t3
         LIMIT 50
         """
-        description = "3-hop circular transfer loops (Account -> Account -> Account -> Account)"
+        description = "3-hop circular transfer loops (BankAccount -> BankAccount -> BankAccount -> BankAccount)"
     elif scenario == "high-risk-clearing":
-        # Measures linked to accounts, applications, and cases
+        # Sanctions linked to bank accounts, contracts, and court cases
         cypher = """
-        MATCH p = (m:Measure)-[:APPLIED_TO_ACCOUNT]->(a:Account)-[:BELONGS_TO_APPLICATION]->(app:Application)-[:BELONGS_TO_CASE]->(c:Case)
+        MATCH p = (m:Sanction)-[:UnknownLink]->(a:BankAccount)-[:UnknownLink]->(app:Contract)-[:CourtCaseParty]->(c:CourtCase)
         RETURN p, m, a, app, c
         LIMIT 100
         """
-        description = "Control measures traced through accounts, applications, and cases"
+        description = (
+            "Control sanctions traced through bank accounts, contracts, and court cases"
+        )
     elif scenario == "fan-out":
         # High-value or multi-hop outbound transfer fan-out from sender accounts
         cypher = """
-        MATCH (src:Account)-[t1:TRANSFERRED_TO]->(mid:Account)-[t2:TRANSFERRED_TO]->(dst:Account)
+        MATCH (src:BankAccount)-[t1:Payment]->(mid:BankAccount)-[t2:Payment]->(dst:BankAccount)
         WHERE src._gid <> dst._gid
         RETURN src, t1, mid, t2, dst
         LIMIT 100
         """
-        description = "2-hop pass-through / layering chains across accounts"
+        description = "2-hop pass-through / layering chains across bank accounts"
     else:
         raise HTTPException(status_code=404, detail=f"Unknown scenario: {scenario}")
 
@@ -248,10 +281,10 @@ def run_fraud_scenario(scenario: str):
 @app.post("/api/fraud/inject")
 def inject_fraud_case(payload: InjectFraudRequest):
     cypher = """
-    MATCH (s:Account), (r:Account)
+    MATCH (s:BankAccount), (r:BankAccount)
     WHERE (s._gid = $sender_id OR toString(s.id) = $sender_id OR s.account_number = $sender_id)
       AND (r._gid = $receiver_id OR toString(r.id) = $receiver_id OR r.account_number = $receiver_id)
-    MERGE (tx:Transaction {_gid: $tx_gid})
+    MERGE (tx:Payment {_gid: $tx_gid})
     SET tx.id = $tx_id,
         tx.transaction_amount = $amount,
         tx.trans_currency = $currency,
@@ -259,9 +292,9 @@ def inject_fraud_case(payload: InjectFraudRequest):
         tx.transaction_status = 'FLAGGED',
         tx.transaction_date = '2026-11-20',
         tx.transaction_time = '09:30:00'
-    MERGE (s)-[sent:SENT_TRANSACTION {_edge_id: $sent_eid}]->(tx)
-    MERGE (tx)-[recv:RECEIVED_TRANSACTION {_edge_id: $recv_eid}]->(r)
-    MERGE (s)-[tf:TRANSFERRED_TO {_edge_id: $tf_eid}]->(r)
+    MERGE (s)-[sent:Payment {_edge_id: $sent_eid}]->(tx)
+    MERGE (tx)-[recv:Payment {_edge_id: $recv_eid}]->(r)
+    MERGE (s)-[tf:Payment {_edge_id: $tf_eid}]->(r)
     SET tf.id = $tx_id,
         tf.transaction_amount = $amount,
         tf.trans_currency = $currency,
@@ -269,12 +302,12 @@ def inject_fraud_case(payload: InjectFraudRequest):
         tf.transaction_time = '09:30:00',
         tf.transaction_type = 'WIRE',
         tf.transaction_status = 'FLAGGED'
-    MERGE (m:Measure {_gid: $m_gid})
+    MERGE (m:Sanction {_gid: $m_gid})
     SET m.id = $m_id,
         m.measure_type = $risk_type,
         m.measure_balance = $amount,
         m.measure_currency = $currency
-    MERGE (m)-[ata:APPLIED_TO_ACCOUNT {_edge_id: $ata_eid}]->(s)
+    MERGE (m)-[ata:UnknownLink {_edge_id: $ata_eid}]->(s)
     RETURN s, tx, r, m, sent, recv, tf, ata
     """
     params = {

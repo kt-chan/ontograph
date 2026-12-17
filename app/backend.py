@@ -33,6 +33,9 @@ def _normalize_engine(raw: str) -> str:
     raise HTTPException(400, f"Unsupported database engine: {raw!r} (expected 'pg' or 'mysql')")
 
 
+SUBPROCESS_TIMEOUT_SECONDS = int(os.getenv("SUBPROCESS_TIMEOUT_SECONDS", "120"))
+
+
 @app.post("/reload")
 def reload_data(body: ReloadBody = ReloadBody()):
     raw_engine = body.engine or os.getenv("SOURCE_DB_TYPE", "postgresql")
@@ -65,6 +68,7 @@ def reload_data(body: ReloadBody = ReloadBody()):
                 cwd=str(BASE_DIR),
                 capture_output=True,
                 text=True,
+                timeout=SUBPROCESS_TIMEOUT_SECONDS,
                 check=False,
             )
         except FileNotFoundError:
@@ -89,6 +93,7 @@ def reload_data(body: ReloadBody = ReloadBody()):
                 cwd=str(BASE_DIR),
                 capture_output=True,
                 text=True,
+                timeout=SUBPROCESS_TIMEOUT_SECONDS,
                 check=False,
             )
         except FileNotFoundError:

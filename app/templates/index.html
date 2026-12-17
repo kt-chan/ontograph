@@ -255,7 +255,7 @@ LIMIT 100</textarea>
         engineDisconnected: "FraudGraphEngine Disconnected",
         backendUnreachable: "Backend Unreachable",
         secQueries: "Graph & Fraud Queries",
-        btnFull: "Full Graph",
+        btnTop3: "Top 3 Accounts by Vol",
         btnCirSrcDst: "Circular Source-to-Destination",
         btnTopPassthrough: "Pass-Through Hub Accounts",
         btnSmurfing: "Smurfing Accounts",
@@ -293,7 +293,7 @@ LIMIT 100</textarea>
         engineDisconnected: "FraudGraphEngine 未連線",
         backendUnreachable: "無法連線後端",
         secQueries: "圖譜與詐騙查詢",
-        btnFull: "完整圖譜",
+        btnTop3: "最高交易量帳戶",
         btnCirSrcDst: "循環資金流向對",
         btnTopPassthrough: "中轉帳戶",
         btnSmurfing: "蚂蚁搬家",
@@ -331,7 +331,7 @@ LIMIT 100</textarea>
         engineDisconnected: "FraudGraphEngine 未连接",
         backendUnreachable: "无法连接后端",
         secQueries: "图谱与欺诈查询",
-        btnFull: "完整图谱",
+        btnTop3: "交易量最高的账户",
         btnCirSrcDst: "循环流向对",
         btnTopPassthrough: "中转枢纽",
         btnSmurfing: "螞蟻搬家",
@@ -399,7 +399,7 @@ LIMIT 100</textarea>
       document.title = t("pageTitle");
       document.getElementById("titleText").textContent = t("headerTitle");
       document.getElementById("secQueries").textContent = t("secQueries");
-      document.querySelector('#queryBtnGroup button[data-query="full"]').textContent = t("btnFull");
+      document.querySelector('#queryBtnGroup button[data-query="full"]').textContent = t("btnTop3");
       document.querySelector('#queryBtnGroup button[data-query="circular-src-dst"]').textContent = t("btnCirSrcDst");
       document.querySelector('#queryBtnGroup button[data-query="top-passthrough"]').textContent = t("btnTopPassthrough");
       document.querySelector('#queryBtnGroup button[data-query="smurfing"]').textContent = t("btnSmurfing");
@@ -498,11 +498,14 @@ LIMIT 100</textarea>
     };
 
     const QUERY_TEMPLATES = {
-      full: `MATCH (a)-[r]->(b)
-            RETURN a, r, b
-            LIMIT 100`,
+      "full": `MATCH (a:BankAccount)-[p:PAYMENT]-()
+                WITH a, count(p) AS tx_count, sum(toFloat(p.amount)) AS total_volume
+                ORDER BY total_volume DESC
+                LIMIT 3
+                MATCH (a)-[rel:PAYMENT]-(other:BankAccount)
+                RETURN a, rel, other;`,
 
-            "circular-src-dst": `MATCH path = (a:BankAccount)-[r:PAYMENT*3..5]->(a)
+      "circular-src-dst": `MATCH path = (a:BankAccount)-[r:PAYMENT*3..5]->(a)
             WHERE ALL(rel IN r WHERE rel.date = '2026-11-20')
               AND ALL(rel IN r WHERE toFloat(rel.amount) % 1 = 0)
             WITH a, path, nodes(path) AS ns, nodes(path)[1..-1] AS middle

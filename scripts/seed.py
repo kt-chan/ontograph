@@ -248,7 +248,7 @@ FOREIGN_KEY_CHECKS: list[tuple[str, str, str, str]] = [
 class _FallbackSettings:
     DB_HOST: str = "localhost"
     DB_PORT: int = 5432
-    db_name: str = "antifraud"
+    DB_NAME: str = "antifraud"
     DB_USER: str = "antifraud"
     DB_PASSWORD: str = "antifraud"
 
@@ -268,9 +268,7 @@ def _load_settings() -> Any:
         return _FallbackSettings(
             DB_HOST=os.getenv("DB_HOST", "localhost"),
             DB_PORT=int(os.getenv("DB_PORT", "5432")),
-            db_name=os.getenv("POSTGRES_DB")
-            or os.getenv("DB_NAME")
-            or "antifraud",
+            DB_NAME= os.getenv("DB_NAME") or "antifraud",
             DB_USER=os.getenv("DB_USER", "antifraud"),
             DB_PASSWORD=os.getenv("DB_PASSWORD", "antifraud"),
         )
@@ -314,11 +312,11 @@ def _connect(engine: str):
         conn.autocommit = False
         return conn
 
-    host = os.getenv("MYSQL_HOST", "localhost")
-    port = int(os.getenv("MYSQL_PORT", "3306"))
-    database = os.getenv("MYSQL_DB") or os.getenv("MYSQL_DATABASE") or "antifraud"
-    user = os.getenv("MYSQL_USER", "antifraud")
-    password = os.getenv("MYSQL_PASSWORD", "antifraud")
+    host = os.getenv("DB_HOST", "localhost")
+    port = int(os.getenv("DB_PORT", "3306"))
+    database = os.getenv("DB_NAME") or "antifraud"
+    user = os.getenv("DB_USER", "antifraud")
+    password = os.getenv("DB_PASSWORD", "antifraud")
     try:
         import pymysql
 

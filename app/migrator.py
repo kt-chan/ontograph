@@ -171,11 +171,11 @@ def _connect_pg():
 
 def _connect_mysql():
     """Return a pymysql or mysql.connector connection to the source MySQL DB."""
-    host = os.getenv("MYSQL_HOST", "localhost")
-    port = int(os.getenv("MYSQL_PORT", "3306"))
-    database = os.getenv("MYSQL_DATABASE", "antifraud")
-    user = os.getenv("MYSQL_USER", "antifraud")
-    password = os.getenv("MYSQL_PASSWORD", "antifraud")
+    host = os.getenv("DB_HOST", "localhost")
+    port = int(os.getenv("DB_PORT", "3306"))
+    database = os.getenv("DB_NAME", "antifraud")
+    user = os.getenv("DB_USER", "antifraud")
+    password = os.getenv("DB_PASSWORD", "antifraud")
     try:
         import pymysql  # type: ignore
 
@@ -682,7 +682,7 @@ def _load_from_yaml_config(
             )
         else:
             schema = _validate_ident(
-                os.getenv("MYSQL_DATABASE", "antifraud"),
+                os.getenv("DB_NAME", "antifraud"),
                 "schema",
             )
         node_specs: list[dict[str, Any]] = cfg.get("nodes") or []

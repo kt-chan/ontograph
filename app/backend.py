@@ -90,10 +90,10 @@ def reload_data(body: ReloadBody = ReloadBody()):
         except FileNotFoundError:
             raise HTTPException(500, "psql CLI not found on PATH")
     else:
-        mysql_host = env.get("MYSQL_HOST", "localhost")
-        mysql_port = env.get("MYSQL_PORT", "3306")
-        mysql_user = env.get("MYSQL_USER", "antifraud")
-        mysql_password = env.get("MYSQL_PASSWORD", "antifraud")
+        mysql_host = env.get("DB_HOST", "localhost")
+        mysql_port = env.get("DB_PORT", "3306")
+        mysql_user = env.get("DB_USER", "antifraud")
+        mysql_password = env.get("DB_PASSWORD", "antifraud")
         env["MYSQL_PWD"] = mysql_password
         try:
             sql_res = subprocess.run(
@@ -213,9 +213,10 @@ QUERY_TEMPLATES: dict[str, str] = {
               AND ALL(rel IN r WHERE toFloat(rel.amount) % 1 = 0)
             WITH a, path, nodes(path) AS ns, nodes(path)[1..-1] AS middle
             WHERE NOT a IN middle
-              AND size(middle) = size(apoc.coll.toSet(middle))
-              AND a.accountNumber = apoc.coll.min([n IN ns[0..-1] | n.accountNumber])
-            RETURN path""",
+              AND ALL(i IN range(0, size(middle) - 2) WHERE NOT middle[i] IN middle[i + 1..])
+              AND ALL(n IN ns[0..-1] WHERE a.accountNumber <= n.accountNumber)
+            RETURN path
+            """,
     "top-passthrough": """MATCH (src:BankAccount)-[in_p:PAYMENT]->(hub:BankAccount)
             WHERE toFloat(in_p.amount) >= {min_amount}
             WITH hub,

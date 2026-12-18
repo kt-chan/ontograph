@@ -8,7 +8,9 @@ from pydantic import BaseModel
 from app.migrator import run_migration, get_job
 from app.memgraph_client import get_schema
 from app.config import settings
+from app.logger import get_logger
 
+logger = get_logger(__name__)
 app = FastAPI(title="Antifraud Graph Migration API")
 
 # Resolve project root assuming app/main.py is one level below root
@@ -43,6 +45,7 @@ SUBPROCESS_TIMEOUT_SECONDS = int(os.getenv("SUBPROCESS_TIMEOUT_SECONDS", "120"))
 def reload_data(body: ReloadBody = ReloadBody()):
     raw_engine = body.engine or os.getenv("SOURCE_DB_TYPE", "postgresql")
     engine = _normalize_engine(raw_engine)
+    logger.info("Reloading data (engine=%s, run_seed=%s)", engine, body.run_seed)
 
     init_sql = (
         BASE_DIR
@@ -167,11 +170,15 @@ def migrate(body: MigrateBody = MigrateBody()):
             "or explicitly use strategy='deterministic'.",
         )
     try:
+        logger.info("Starting migration (strategy=%s, mode=%s)", body.strategy, body.mode)
         job = run_migration(body.strategy, body.mode)
     except FileNotFoundError:
+        logger.exception("structured2graph CLI not found on PATH")
         raise HTTPException(500, "structured2graph CLI not found on PATH")
     if job["returncode"] != 0:
+        logger.error("Migration job %s failed (returncode=%s)", job["job_id"], job["returncode"])
         raise HTTPException(500, {"job_id": job["job_id"], "log": job["log_tail"]})
+    logger.info("Migration job %s completed successfully", job["job_id"])
     return job
 
 
@@ -179,12 +186,14 @@ def migrate(body: MigrateBody = MigrateBody()):
 def migrate_status(job_id: str):
     job = get_job(job_id)
     if not job:
+        logger.warning("Migration job not found: %s", job_id)
         raise HTTPException(404, "job not found")
     return job
 
 
 @app.get("/schema")
 def schema():
+    logger.info("Fetching graph schema")
     return get_schema()
 
 
@@ -276,6 +285,7 @@ def render_query_templates(overrides: dict[str, Any] | None = None) -> dict[str,
 
 @app.get("/query-templates")
 def get_query_templates():
+    logger.info("Fetching default query templates")
     return {
         "templates": render_query_templates(),
         "default_params": DEFAULT_PARAMS,
@@ -284,6 +294,7 @@ def get_query_templates():
 
 @app.post("/query-templates")
 def get_query_templates_with_overrides(body: QueryTemplatesBody = QueryTemplatesBody()):
+    logger.info("Rendering query templates with overrides=%s", body.overrides)
     return {
         "templates": render_query_templates(body.overrides),
         "default_params": DEFAULT_PARAMS,

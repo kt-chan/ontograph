@@ -8,7 +8,6 @@ them into Memgraph via the Neo4j driver.
 """
 
 import argparse
-import logging
 import os
 import re
 import time
@@ -20,8 +19,9 @@ from pathlib import Path
 from typing import Any
 
 from app.config import settings
+from app.logger import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 # ---------------------------------------------------------------------------
 # Module-level constants
@@ -980,10 +980,6 @@ def _parse_args() -> argparse.Namespace:
 
 
 if __name__ == "__main__":
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-    )
     args = _parse_args()
     job = run_migration(mode=args.mode)
     print(f"Job finished: {job['job_id']} (returncode={job['returncode']})")

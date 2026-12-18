@@ -14,6 +14,9 @@ from starlette.requests import Request
 
 from app.backend import DEFAULT_PARAMS, QueryTemplatesBody, render_query_templates
 from app.config import settings
+from app.logger import get_logger
+
+logger = get_logger(__name__)
 
 MEMGRAPH_URI = settings.memgraph_url
 MEMGRAPH_USER = settings.memgraph_username
@@ -133,7 +136,11 @@ def _run_cypher(
                 parameters=params or {},
             )
             records = [dict(r) for r in result]
+            logger.debug("Executed Cypher query (rows=%d)", len(records))
             return records, _extract_graph_from_records(records)
+    except Exception:
+        logger.exception("Cypher query execution failed")
+        raise
     finally:
         driver.close()
 
@@ -171,6 +178,7 @@ def health():
 
 @app.get("/api/query-templates")
 def get_query_templates():
+    logger.info("Fetching default query templates")
     return {
         "templates": render_query_templates(),
         "default_params": DEFAULT_PARAMS,
@@ -179,6 +187,7 @@ def get_query_templates():
 
 @app.post("/api/query-templates")
 def get_query_templates_with_overrides(body: QueryTemplatesBody = QueryTemplatesBody()):
+    logger.info("Rendering query templates with overrides=%s", body.overrides)
     return {
         "templates": render_query_templates(body.overrides),
         "default_params": DEFAULT_PARAMS,
@@ -190,6 +199,7 @@ def get_graph(
     limit: int = QueryParam(default=200, ge=1, le=1000),
     timeout: float = QueryParam(default=5.0, gt=0, le=60),
 ):
+    logger.info("Fetching graph (limit=%d, timeout=%.1fs)", limit, timeout)
     cypher = """
     MATCH (a)-[r]->(b)
     RETURN a, r, b
@@ -201,7 +211,9 @@ def get_graph(
             _, fallback_graph = _run_cypher(
                 "MATCH (n) RETURN n LIMIT $limit", {"limit": limit}
             )
+            logger.info("Graph fallback returned nodes=%d", len(fallback_graph["nodes"]))
             return fallback_graph
+        logger.info("Graph returned nodes=%d, edges=%d", len(graph["nodes"]), len(graph["edges"]))
         return graph
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
@@ -212,10 +224,12 @@ def run_custom_query(payload: CypherRequest):
     forbidden = ("DELETE", "DETACH", "DROP", "CREATE INDEX", "DROP INDEX")
     upper_q = payload.query.upper()
     if any(tok in upper_q for tok in forbidden):
+        logger.warning("Blocked destructive/DDL Cypher query")
         raise HTTPException(
             status_code=400,
             detail="Destructive or DDL statements are blocked on the ad-hoc query endpoint.",
         )
+    logger.info("User Cypher query: %s | params=%s", " ".join(payload.query.split()), payload.params)
     try:
         records, graph = _run_cypher(payload.query, payload.params)
         # Convert non-graph values in records to JSON-safe primitives
@@ -244,6 +258,12 @@ def run_custom_query(payload: CypherRequest):
                 else:
                     row[k] = _serialize_prop(v)
             safe_records.append(row)
+        logger.info(
+            "User Cypher query completed: rows=%d, nodes=%d, edges=%d",
+            len(safe_records),
+            len(graph["nodes"]),
+            len(graph["edges"]),
+        )
         return {"rows": safe_records, "graph": graph}
     except HTTPException:
         raise
@@ -253,6 +273,7 @@ def run_custom_query(payload: CypherRequest):
 
 @app.get("/api/fraud/{scenario}")
 def run_fraud_scenario(scenario: str):
+    logger.info("Running fraud scenario: %s", scenario)
     if scenario == "cycles":
         # 3-hop circular fund transfers among bank accounts
         cypher = """
@@ -297,6 +318,15 @@ def run_fraud_scenario(scenario: str):
 
 @app.post("/api/fraud/inject")
 def inject_fraud_case(payload: InjectFraudRequest):
+    logger.info(
+        "Injecting fraud case tx_id=%s (%s -> %s, amount=%s %s, risk_type=%s)",
+        payload.tx_id,
+        payload.sender_account_id,
+        payload.receiver_account_id,
+        payload.amount,
+        payload.currency,
+        payload.risk_type,
+    )
     cypher = """
     MATCH (s:BankAccount), (r:BankAccount)
     WHERE (s._gid = $sender_id OR toString(s.id) = $sender_id OR s.account_number = $sender_id)

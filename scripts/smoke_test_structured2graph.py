@@ -8,12 +8,12 @@ MEMGRAPH_URL = os.getenv("MEMGRAPH_URL", "bolt://localhost:7687")
 MEMGRAPH_USER = os.getenv("MEMGRAPH_USERNAME", "")
 MEMGRAPH_PASSWORD = os.getenv("MEMGRAPH_PASSWORD", "")
 
-PG_HOST = os.getenv("POSTGRES_HOST", "localhost")
-PG_PORT = int(os.getenv("POSTGRES_PORT", "5432"))
-PG_DB = os.getenv("POSTGRES_DATABASE", os.getenv("POSTGRES_DB", "antifraud"))
-PG_USER = os.getenv("POSTGRES_USER", "antifraud")
-PG_PASSWORD = os.getenv("POSTGRES_PASSWORD", "antifraud")
-PG_SCHEMA = os.getenv("POSTGRES_SCHEMA", "public")
+PG_HOST = os.getenv("DB_HOST", "localhost")
+PG_PORT = int(os.getenv("DB_PORT", "5432"))
+PG_DB = os.getenv("DB_NAME", os.getenv("POSTGRES_DB", "antifraud"))
+PG_USER = os.getenv("DB_USER", "antifraud")
+PG_PASSWORD = os.getenv("DB_PASSWORD", "antifraud")
+PG_SCHEMA = os.getenv("DB_SCHEMA", "public")
 
 EXPECTED_TABLES = [
     "af_account",
@@ -115,7 +115,7 @@ def check_migrate_postgresql_procedure(driver) -> bool:
         return False
 
 
-def check_postgres_schema_and_data() -> bool:
+def check_DB_SCHEMA_and_data() -> bool:
     try:
         with _connect_pg() as conn:
             with conn.cursor() as cur:
@@ -148,7 +148,7 @@ def main() -> int:
     finally:
         driver.close()
 
-    pg_ok = check_postgres_schema_and_data()
+    pg_ok = check_DB_SCHEMA_and_data()
 
     # Core environment is healthy if import, Memgraph queries, and Postgres queries pass,
     # even if migrate.postgresql is missing (which triggers your Python fallback).

@@ -246,11 +246,11 @@ FOREIGN_KEY_CHECKS: list[tuple[str, str, str, str]] = [
 
 @dataclass(frozen=True)
 class _FallbackSettings:
-    postgres_host: str = "localhost"
-    postgres_port: int = 5432
+    DB_HOST: str = "localhost"
+    DB_PORT: int = 5432
     db_name: str = "antifraud"
-    postgres_user: str = "antifraud"
-    postgres_password: str = "antifraud"
+    DB_USER: str = "antifraud"
+    DB_PASSWORD: str = "antifraud"
 
 
 def _load_settings() -> Any:
@@ -266,13 +266,13 @@ def _load_settings() -> Any:
         except ImportError:
             pass
         return _FallbackSettings(
-            postgres_host=os.getenv("POSTGRES_HOST", "localhost"),
-            postgres_port=int(os.getenv("POSTGRES_PORT", "5432")),
+            DB_HOST=os.getenv("DB_HOST", "localhost"),
+            DB_PORT=int(os.getenv("DB_PORT", "5432")),
             db_name=os.getenv("POSTGRES_DB")
-            or os.getenv("POSTGRES_DATABASE")
+            or os.getenv("DB_NAME")
             or "antifraud",
-            postgres_user=os.getenv("POSTGRES_USER", "antifraud"),
-            postgres_password=os.getenv("POSTGRES_PASSWORD", "antifraud"),
+            DB_USER=os.getenv("DB_USER", "antifraud"),
+            DB_PASSWORD=os.getenv("DB_PASSWORD", "antifraud"),
         )
 
 
@@ -295,13 +295,13 @@ def _connect(engine: str):
     settings = _load_settings()
     if engine == "pg":
         pg_kwargs = {
-            "host": os.getenv("POSTGRES_HOST", settings.postgres_host),
-            "port": int(os.getenv("POSTGRES_PORT", settings.postgres_port)),
+            "host": os.getenv("DB_HOST", settings.DB_HOST),
+            "port": int(os.getenv("DB_PORT", settings.DB_PORT)),
             "dbname": os.getenv("POSTGRES_DB")
-            or os.getenv("POSTGRES_DATABASE")
+            or os.getenv("DB_NAME")
             or settings.db_name,
-            "user": os.getenv("POSTGRES_USER", settings.postgres_user),
-            "password": os.getenv("POSTGRES_PASSWORD", settings.postgres_password),
+            "user": os.getenv("DB_USER", settings.DB_USER),
+            "password": os.getenv("DB_PASSWORD", settings.DB_PASSWORD),
         }
         try:
             import psycopg2

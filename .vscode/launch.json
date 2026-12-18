@@ -25,7 +25,7 @@
                 "PYTHONPATH": "${workspaceFolder}",
                 "MIGRATION_STRATEGY": "deterministic",
                 "GRAPH_CONFIG_PATH": "${workspaceFolder}/config/antifraud_graph.yaml",
-                "POSTGRES_DATABASE": "antifraud"
+                "DB_NAME": "antifraud"
             }
         },
         {

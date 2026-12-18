@@ -10,13 +10,13 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     # PostgreSQL
-    postgres_host: str = "localhost"
-    postgres_port: int = 5432
-    postgres_database: str = "antifraud"
+    DB_HOST: str = "localhost"
+    DB_PORT: int = 5432
+    DB_NAME: str = "antifraud"
     postgres_db: str | None = None
-    postgres_user: str = "antifraud"
-    postgres_password: str = "antifraud"
-    postgres_schema: str = "public"
+    DB_USER: str = "antifraud"
+    DB_PASSWORD: str = "antifraud"
+    DB_SCHEMA: str = "public"
 
     # Memgraph
     memgraph_url: str = "bolt://localhost:7687"
@@ -55,7 +55,7 @@ class Settings(BaseSettings):
 
     @property
     def db_name(self) -> str:
-        return self.postgres_db or self.postgres_database
+        return self.postgres_db or self.DB_NAME
 
     @property
     def effective_llm_key(self) -> str:

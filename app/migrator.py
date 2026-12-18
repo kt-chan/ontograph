@@ -151,21 +151,21 @@ def _connect_pg():
         import psycopg2  # type: ignore
 
         return psycopg2.connect(
-            host=settings.postgres_host,
-            port=settings.postgres_port,
+            host=settings.DB_HOST,
+            port=settings.DB_PORT,
             dbname=settings.db_name,
-            user=settings.postgres_user,
-            password=settings.postgres_password,
+            user=settings.DB_USER,
+            password=settings.DB_PASSWORD,
         )
     except ImportError:
         import psycopg  # type: ignore
 
         return psycopg.connect(
-            host=settings.postgres_host,
-            port=settings.postgres_port,
+            host=settings.DB_HOST,
+            port=settings.DB_PORT,
             dbname=settings.db_name,
-            user=settings.postgres_user,
-            password=settings.postgres_password,
+            user=settings.DB_USER,
+            password=settings.DB_PASSWORD,
         )
 
 
@@ -677,7 +677,7 @@ def _load_from_yaml_config(
         source_db_type = _resolve_source_db_type()
         if source_db_type == "postgresql":
             schema = _validate_ident(
-                settings.postgres_schema or "public",
+                settings.DB_SCHEMA or "public",
                 "schema",
             )
         else:

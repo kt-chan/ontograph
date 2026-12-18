@@ -61,7 +61,7 @@ def reload_data(body: ReloadBody = ReloadBody()):
 
     # 1. Run init SQL via psql or mysql CLI
     if engine == "pg":
-        env.setdefault("PGPASSWORD", settings.postgres_password)
+        env.setdefault("PGPASSWORD", settings.DB_PASSWORD)
         try:
             sql_res = subprocess.run(
                 [
@@ -69,11 +69,11 @@ def reload_data(body: ReloadBody = ReloadBody()):
                     "-v",
                     "ON_ERROR_STOP=1",
                     "-h",
-                    settings.postgres_host,
+                    settings.DB_HOST,
                     "-p",
-                    str(settings.postgres_port),
+                    str(settings.DB_PORT),
                     "-U",
-                    settings.postgres_user,
+                    settings.DB_USER,
                     # Connect to the maintenance 'postgres' database so init.sql can drop/recreate the target DB.
                     "-d",
                     "postgres",

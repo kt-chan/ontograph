@@ -6,8 +6,8 @@ services:
     image: postgres:16
     environment:
       POSTGRES_DB: antifraud
-      POSTGRES_USER: antifraud
-      POSTGRES_PASSWORD: antifraud
+      DB_USER: antifraud
+      DB_PASSWORD: antifraud
       TZ: Asia/Shanghai 
     ports:
       - "5432:5432"

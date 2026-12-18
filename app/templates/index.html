@@ -90,6 +90,22 @@
       color: #9ca3af;
       margin-bottom: 6px;
     }
+    .collapsible-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      cursor: pointer;
+      user-select: none;
+    }
+    .collapsible-header:hover { color: #e5e7eb; }
+    .collapsible-header::after {
+      content: "▸";
+      font-size: 11px;
+      color: #6b7280;
+    }
+    .collapsible-header.expanded::after { content: "▾"; }
+    .collapsible-body { display: none; }
+    .collapsible-body.expanded { display: block; }
     button.action-btn {
       background: #1f2937;
       color: #e5e7eb;
@@ -195,18 +211,21 @@
     </div>
 
     <div>
-      <h2 id="secCypher">Ad-Hoc Cypher Query</h2>
-      <textarea id="cypherInput">MATCH (a)-[r]->(b)
+      <h2 id="secCypher" class="collapsible-header" onclick="toggleSection(this)">Ad-Hoc Cypher Query</h2>
+      <div class="collapsible-body">
+        <textarea id="cypherInput">MATCH (a)-[r]->(b)
 RETURN a, r, b
 LIMIT 100</textarea>
-      <div class="btn-row" style="margin-top:6px;">
-        <button id="btnExecCypher" class="action-btn primary" onclick="runCustomCypher()">Execute Cypher</button>
+        <div class="btn-row" style="margin-top:6px;">
+          <button id="btnExecCypher" class="action-btn primary" onclick="runCustomCypher()">Execute Cypher</button>
+        </div>
       </div>
     </div>
 
     <div>
-      <h2 id="secInject">Inject Test Fraud Case</h2>
-      <div class="field-grid">
+      <h2 id="secInject" class="collapsible-header" onclick="toggleSection(this)">Inject Test Fraud Case</h2>
+      <div class="collapsible-body">
+        <div class="field-grid">
         <div>
           <label id="lblTxId">TX ID</label>
           <input id="injTxId" value="TX-LIVE-9099" />
@@ -234,6 +253,7 @@ LIMIT 100</textarea>
       </div>
       <div class="btn-row" style="margin-top:8px;">
         <button id="btnInjectFraud" class="action-btn danger" onclick="injectFraud()">Inject Fraud & Highlight</button>
+      </div>
       </div>
     </div>
 
@@ -466,6 +486,12 @@ LIMIT 100</textarea>
       document.querySelectorAll("#layoutBtnGroup button").forEach((btn) => {
         btn.classList.toggle("active", btn.dataset.layout === currentLayoutMode);
       });
+    }
+
+    function toggleSection(headerEl) {
+      headerEl.classList.toggle("expanded");
+      const body = headerEl.nextElementSibling;
+      if (body) body.classList.toggle("expanded");
     }
 
     function setLayoutMode(mode, btnEl = null) {

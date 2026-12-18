@@ -2,6 +2,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 from app.migrator import run_migration, get_job
@@ -187,15 +188,23 @@ def schema():
     return get_schema()
 
 
+DEFAULT_PARAMS: dict[str, dict[str, Any]] = {
+    "full": {"limit": 3},
+    "circular-src-dst": {"date": "2026-11-20"},
+    "top-passthrough": {"min_amount": 30000, "min_in_count": 8, "min_out_count": 8},
+    "smurfing": {"min_amount": 40000, "max_amount": 50000, "min_senders": 3, "min_tx_count": 10},
+    "layer-chain": {"min_amount": 40000, "limit": 10},
+}
+
 QUERY_TEMPLATES: dict[str, str] = {
     "full": """MATCH (a:BankAccount)-[p:PAYMENT]-()
                 WITH a, count(p) AS tx_count, sum(toFloat(p.amount)) AS total_volume
                 ORDER BY total_volume DESC
-                LIMIT 3
+                LIMIT {limit}
                 MATCH (a)-[rel:PAYMENT]-(other:BankAccount)
                 RETURN a, rel, other;""",
     "circular-src-dst": """MATCH path = (a:BankAccount)-[r:PAYMENT*3..5]->(a)
-            WHERE ALL(rel IN r WHERE rel.date = '2026-11-20')
+            WHERE ALL(rel IN r WHERE rel.date = '{date}')
               AND ALL(rel IN r WHERE toFloat(rel.amount) % 1 = 0)
             WITH a, path, nodes(path) AS ns, nodes(path)[1..-1] AS middle
             WHERE NOT a IN middle
@@ -203,15 +212,15 @@ QUERY_TEMPLATES: dict[str, str] = {
               AND a.accountNumber = apoc.coll.min([n IN ns[0..-1] | n.accountNumber])
             RETURN path""",
     "top-passthrough": """MATCH (src:BankAccount)-[in_p:PAYMENT]->(hub:BankAccount)
-            WHERE toFloat(in_p.amount) >= 30000
+            WHERE toFloat(in_p.amount) >= {min_amount}
             WITH hub,
                 collect(DISTINCT src) AS in_nodes,
                 collect(DISTINCT in_p) AS in_rels,
                 count(DISTINCT src) AS in_count
-            WHERE in_count >= 8
+            WHERE in_count >= {min_in_count}
 
             MATCH (hub)-[out_p:PAYMENT]->(dst:BankAccount)
-            WHERE toFloat(out_p.amount) >= 30000
+            WHERE toFloat(out_p.amount) >= {min_amount}
             WITH hub,
                 in_nodes,
                 in_rels,
@@ -219,35 +228,63 @@ QUERY_TEMPLATES: dict[str, str] = {
                 collect(DISTINCT dst) AS out_nodes,
                 collect(DISTINCT out_p) AS out_rels,
                 count(DISTINCT dst) AS out_count
-            WHERE out_count >= 8
+            WHERE out_count >= {min_out_count}
 
             RETURN hub, in_nodes, in_rels, out_nodes, out_rels;
 """,
     "smurfing": """MATCH (src:BankAccount)-[p:PAYMENT]->(dst:BankAccount)
-              WHERE toFloat(p.amount) >= 40000
-                AND toFloat(p.amount) < 50000
+              WHERE toFloat(p.amount) >= {min_amount}
+                AND toFloat(p.amount) < {max_amount}
               WITH dst,
                   collect(DISTINCT src) AS senders,
                   collect(p) AS payments,
                   count(DISTINCT src) AS unique_senders,
                   count(p) AS tx_count
-              WHERE unique_senders >= 3
-                AND tx_count >= 10
+              WHERE unique_senders >= {min_senders}
+                AND tx_count >= {min_tx_count}
               RETURN dst, senders, payments;""",
     "layer-chain": """MATCH path = (start:BankAccount)-[ps:PAYMENT*5..7]->(end:BankAccount)
-              WHERE toFloat(head(ps).amount) >= 40000
-                AND ALL(p IN ps WHERE toFloat(p.amount) >= 40000)
+              WHERE toFloat(head(ps).amount) >= {min_amount}
+                AND ALL(p IN ps WHERE toFloat(p.amount) >= {min_amount})
                 AND ALL(idx IN range(0, size(ps) - 2) WHERE
                       toFloat(ps[idx + 1].amount) <= toFloat(ps[idx].amount)
                       AND ps[idx + 1].date >= ps[idx].date
                     )
                 AND ALL(n IN nodes(path) WHERE size([x IN nodes(path) WHERE x = n]) = 1)
               RETURN path
-              LIMIT 10;
+              LIMIT {limit};
 """,
 }
 
 
+class QueryTemplatesBody(BaseModel):
+    overrides: dict[str, Any] = {}
+
+
+def render_query_templates(overrides: dict[str, Any] | None = None) -> dict[str, str]:
+    rendered: dict[str, str] = {}
+    for key, template in QUERY_TEMPLATES.items():
+        params = dict(DEFAULT_PARAMS.get(key, {}))
+        if overrides:
+            if key in overrides and isinstance(overrides[key], dict):
+                params.update({k: v for k, v in overrides[key].items() if v is not None and v != ""})
+            else:
+                params.update({k: v for k, v in overrides.items() if k in params and v is not None and v != ""})
+        rendered[key] = template.format(**params)
+    return rendered
+
+
 @app.get("/query-templates")
 def get_query_templates():
-    return QUERY_TEMPLATES
+    return {
+        "templates": render_query_templates(),
+        "default_params": DEFAULT_PARAMS,
+    }
+
+
+@app.post("/query-templates")
+def get_query_templates_with_overrides(body: QueryTemplatesBody = QueryTemplatesBody()):
+    return {
+        "templates": render_query_templates(body.overrides),
+        "default_params": DEFAULT_PARAMS,
+    }

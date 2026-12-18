@@ -12,7 +12,7 @@ from neo4j.graph import Node, Relationship
 from pydantic import BaseModel, Field
 from starlette.requests import Request
 
-from app.backend import QUERY_TEMPLATES
+from app.backend import DEFAULT_PARAMS, QueryTemplatesBody, render_query_templates
 from app.config import settings
 
 MEMGRAPH_URI = settings.memgraph_url
@@ -171,7 +171,18 @@ def health():
 
 @app.get("/api/query-templates")
 def get_query_templates():
-    return QUERY_TEMPLATES
+    return {
+        "templates": render_query_templates(),
+        "default_params": DEFAULT_PARAMS,
+    }
+
+
+@app.post("/api/query-templates")
+def get_query_templates_with_overrides(body: QueryTemplatesBody = QueryTemplatesBody()):
+    return {
+        "templates": render_query_templates(body.overrides),
+        "default_params": DEFAULT_PARAMS,
+    }
 
 
 @app.get("/api/graph")

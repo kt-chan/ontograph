@@ -172,6 +172,16 @@
         <button data-query="smurfing" class="action-btn" onclick="runPresetCypher('smurfing', this)">Smurfing Accounts</button>
         <button data-query="layer-chain" class="action-btn" onclick="runPresetCypher('layer-chain', this)">High-Risk Layer Chains</button>
       </div>
+      <div id="queryParamsPanel" style="margin-top:8px; padding:8px; border:1px solid #2b3545; border-radius:6px; background:#0f1623; display:none;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+          <span style="font-size:12px; font-weight:600; color:#94a3b8;">Query Parameters</span>
+          <div style="display:flex; gap:4px;">
+            <button type="button" class="action-btn" style="padding:2px 8px; font-size:11px;" onclick="resetQueryParams()">Reset</button>
+            <button type="button" class="action-btn primary" style="padding:2px 8px; font-size:11px;" onclick="applyQueryParams()">Apply &amp; Run</button>
+          </div>
+        </div>
+        <div id="queryParamsFields" style="display:grid; grid-template-columns:1fr 1fr; gap:6px;"></div>
+      </div>
     </div>
 
     <div>
@@ -498,16 +508,91 @@ LIMIT 100</textarea>
     };
 
     let QUERY_TEMPLATES = {};
+    let DEFAULT_PARAMS = {};
+    let PARAM_OVERRIDES = {};
+    let ACTIVE_QUERY_KEY = "full";
 
-    async function loadQueryTemplates() {
+    async function loadQueryTemplates(overrides = null) {
       try {
-        const res = await fetch("/api/query-templates");
+        const res = overrides
+          ? await fetch("/api/query-templates", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ overrides })
+            })
+          : await fetch("/api/query-templates");
         if (res.ok) {
-          QUERY_TEMPLATES = await res.json();
+          const data = await res.json();
+          QUERY_TEMPLATES = data.templates || {};
+          DEFAULT_PARAMS = data.default_params || {};
+          renderQueryParamsPanel(ACTIVE_QUERY_KEY);
         }
       } catch (err) {
         console.error("Failed to load query templates:", err);
       }
+    }
+
+    function renderQueryParamsPanel(key) {
+      ACTIVE_QUERY_KEY = key;
+      const panel = document.getElementById("queryParamsPanel");
+      const fields = document.getElementById("queryParamsFields");
+      if (!panel || !fields) return;
+      const defaults = DEFAULT_PARAMS[key];
+      if (!defaults || Object.keys(defaults).length === 0) {
+        panel.style.display = "none";
+        fields.innerHTML = "";
+        return;
+      }
+      panel.style.display = "block";
+      const current = { ...defaults, ...(PARAM_OVERRIDES[key] || {}) };
+      fields.innerHTML = Object.entries(defaults).map(([param, defVal]) => {
+        const val = current[param] !== undefined ? current[param] : defVal;
+        const inputType = typeof defVal === "number" ? "number" : "text";
+        return `
+          <label style="display:flex; flex-direction:column; font-size:11px; color:#cbd5e1; gap:2px;">
+            <span>${param}</span>
+            <input
+              type="${inputType}"
+              data-param="${param}"
+              value="${val}"
+              placeholder="${defVal}"
+              style="padding:4px 6px; border-radius:4px; border:1px solid #334155; background:#1e293b; color:#f8fafc; font-size:12px;"
+            />
+          </label>
+        `;
+      }).join("");
+    }
+
+    function collectQueryParamsFromPanel(key) {
+      const fields = document.getElementById("queryParamsFields");
+      const defaults = DEFAULT_PARAMS[key] || {};
+      const collected = {};
+      if (!fields) return collected;
+      fields.querySelectorAll("input[data-param]").forEach((input) => {
+        const param = input.dataset.param;
+        const raw = input.value.trim();
+        if (raw === "") return;
+        collected[param] = typeof defaults[param] === "number" ? Number(raw) : raw;
+      });
+      return collected;
+    }
+
+    async function applyQueryParams() {
+      const key = ACTIVE_QUERY_KEY;
+      PARAM_OVERRIDES[key] = collectQueryParamsFromPanel(key);
+      await loadQueryTemplates(PARAM_OVERRIDES);
+      if (key === "full") {
+        populateCypherTextarea("full");
+      } else {
+        await runPresetCypher(key, document.querySelector(`#queryBtnGroup button[data-query="${key}"]`));
+      }
+    }
+
+    async function resetQueryParams() {
+      const key = ACTIVE_QUERY_KEY;
+      delete PARAM_OVERRIDES[key];
+      await loadQueryTemplates(PARAM_OVERRIDES);
+      populateCypherTextarea(key);
     }
 
     const nodesDS = new vis.DataSet([]);
@@ -835,8 +920,9 @@ LIMIT 100</textarea>
 
     async function runPresetCypher(key, btnEl = null) {
       setActiveQueryButton(btnEl);
+      renderQueryParamsPanel(key);
       if (!QUERY_TEMPLATES[key]) {
-        await loadQueryTemplates();
+        await loadQueryTemplates(PARAM_OVERRIDES);
       }
       populateCypherTextarea(key);
       const query = QUERY_TEMPLATES[key];

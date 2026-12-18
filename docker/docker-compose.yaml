@@ -31,18 +31,45 @@ services:
       - /etc/timezone:/etc/timezone:ro
       - mysqldata:/var/lib/mysql
 
-  memgraph:
-    image: memgraph/memgraph-mage:latest
-    command: ["--schema-info-enabled=true"]
+  fraudgraph:
+    image: oceanstore-graphengine:latest
+    container_name: fraudgraph
+    restart: unless-stopped
+    env_file: ../.env
     environment:
-      TZ: Asia/Shanghai 
+      TZ: Asia/Shanghai
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
-      - "7687:7687"
-      - "7444:7444"
+      - "8081:8081"
+      - "8082:8082"
     volumes:
-      - /etc/localtime:/etc/localt  ime:ro
+      - /etc/localtime:/etc/localtime:ro
       - /etc/timezone:/etc/timezone:ro
+      - ../logs:/app/logs
+      - ../logs/memgraph:/var/log/memgraph
+      - ../exports:/app/exports
+      - ../config/supervisord.conf:/etc/supervisor/conf.d/supervisord.conf:ro
       - mgdata:/var/lib/memgraph
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8082/health || nc -z 127.0.0.1 7687"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # memgraph:
+  #   image: memgraph/memgraph-mage:latest
+  #   command: ["--schema-info-enabled=true"]
+  #   environment:
+  #     TZ: Asia/Shanghai 
+  #   ports:
+  #     - "7687:7687"
+  #     - "7444:7444"
+  #   volumes:
+  #     - /etc/localtime:/etc/localt  ime:ro
+  #     - /etc/timezone:/etc/timezone:ro
+  #     - mgdata:/var/lib/memgraph
 
   # neo4j:
   #   image: neo4j:5-community
@@ -60,4 +87,3 @@ volumes:
   pgdata:
   mysqldata:
   mgdata:
-  neo4jdata:

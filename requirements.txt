@@ -26,8 +26,6 @@ gqlalchemy==1.10.0
 # --- Neo4j / Bolt 驱动（app/frontend.py & app/memgraph_client.py 直连 Memgraph） ---
 neo4j==5.28.1
 
-# --- Structured2Graph CLI（阶段二 subprocess 调用的可执行文件来源） ---
-structured2graph==0.3.0
 
 # --- 测试/工具（可选，按需保留） ---
 httpx==0.28.1

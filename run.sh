@@ -1,38 +1,42 @@
-# 1. 启动基础设施
-docker compose up -d
+#!/usr/bin/env bash
+set -euo pipefail
 
-# 2. 建表 + 灌数据
-PGPASSWORD=antifraud psql -h localhost -U antifraud -d postgres -f ./scripts/init.sql
-python ./scripts/seed.py
+IMAGE_NAME="${1:-oceanstore-graphengine}"
+IMAGE_TAG="${2:-latest}"
+CONTAINER_NAME="${CONTAINER_NAME:-oceanstore-graphengine}"
 
-psql -h localhost -U antifraud -d antifraud -c "SELECT count(*) FROM transactions;"
-# 预期 ≥ 2000
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# 3. 安装依赖
-pip install fastapi uvicorn pydantic-settings gqlalchemy neo4j psycopg2-binary structured2graph
+# Remove any existing container with the same name
+if docker ps -a --format '{{.Names}}' | grep -qx "${CONTAINER_NAME}"; then
+  echo "Removing existing container ${CONTAINER_NAME}..."
+  docker rm -f "${CONTAINER_NAME}"
+fi
 
-# 4. 配置 .env（填写 OPENAI_API_KEY）
-cp .env.example .env && vi .env
+ENV_ARGS=()
+if [ -f "${SCRIPT_DIR}/.env" ]; then
+  ENV_ARGS+=(--env-file "${SCRIPT_DIR}/.env" -v "${SCRIPT_DIR}/.env:/app/.env:ro")
+fi
 
-# 5. 启动 FastAPI
-uvicorn app.main:app --reload --reload-dir app --port 8000
+mkdir -p "${SCRIPT_DIR}/logs" "${SCRIPT_DIR}/exports"
 
-# 6. 触发 LLM 迁移
-curl -X POST localhost:8000/migrate \
-  -H "Content-Type: application/json" \
-  -d '{"strategy":"llm","mode":"automatic"}'
+echo "Starting ${CONTAINER_NAME} from ${IMAGE_NAME}:${IMAGE_TAG}..."
+docker run -d \
+  --name "${CONTAINER_NAME}" \
+  "${ENV_ARGS[@]}" \
+  --add-host=host.docker.internal:host-gateway \
+  -p 8081:8081 \
+  -p 8082:8082 \
+  -p 7687:7687 \
+  -p 5432:5432 \
+  -p 3306:3306 \
+  -v "${SCRIPT_DIR}/logs:/app/logs" \
+  -v "${SCRIPT_DIR}/logs/memgraph:/var/log/memgraph" \
+  -v "${SCRIPT_DIR}/exports:/app/exports" \
+  -v "${SCRIPT_DIR}/config/supervisord.conf:/etc/supervisor/conf.d/supervisord.conf:ro" \
+  "${IMAGE_NAME}:${IMAGE_TAG}"
 
-# 7. 查看图本体
-curl localhost:8000/schema | python -m json.tool
-# 预期出现 Bank、Account、Transaction 等节点标签，
-# 以及 SENT_TO / RECEIVED_BY / FLAGGED_WITH / IN_BATCH 等边类型（LLM 策略下命名可能略有不同，但语义应覆盖）
-
-# 8. 导出 Neo4j CSV
-curl "localhost:8000/export/neo4j"
-
-# 9. 检查 CSV 头部
-head -1 exports/<ts>/nodes.csv          # 应以 id:ID 开头，末尾 :LABEL
-head -1 exports/<ts>/relationships.csv  # 应以 :START_ID,...,:END_ID,:TYPE 开头
-
-# 10. 加载到 Neo4j
-python scripts/load_to_neo4j.py --export-dir exports/<ts> --force
+echo "Container ${CONTAINER_NAME} is running."
+echo "  Frontend: http://localhost:8081"
+echo "  Backend:  http://localhost:8082"
+echo "  Memgraph: bolt://localhost:7687"

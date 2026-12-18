@@ -43,7 +43,7 @@ SUBPROCESS_TIMEOUT_SECONDS = int(os.getenv("SUBPROCESS_TIMEOUT_SECONDS", "120"))
 
 @app.post("/reload")
 def reload_data(body: ReloadBody = ReloadBody()):
-    raw_engine = body.engine or os.getenv("SOURCE_DB_TYPE", "postgresql")
+    raw_engine = body.engine or os.getenv("DB_TYPE", "postgresql")
     engine = _normalize_engine(raw_engine)
     logger.info("Reloading data (engine=%s, run_seed=%s)", engine, body.run_seed)
 
@@ -169,12 +169,8 @@ def migrate(body: MigrateBody = MigrateBody()):
             "LLM_API_KEY/OPENAI_API_KEY is empty. Provide a key, "
             "or explicitly use strategy='deterministic'.",
         )
-    try:
-        logger.info("Starting migration (strategy=%s, mode=%s)", body.strategy, body.mode)
-        job = run_migration(body.strategy, body.mode)
-    except FileNotFoundError:
-        logger.exception("structured2graph CLI not found on PATH")
-        raise HTTPException(500, "structured2graph CLI not found on PATH")
+    logger.info("Starting migration (strategy=%s, mode=%s)", body.strategy, body.mode)
+    job = run_migration(body.strategy, body.mode)
     if job["returncode"] != 0:
         logger.error("Migration job %s failed (returncode=%s)", job["job_id"], job["returncode"])
         raise HTTPException(500, {"job_id": job["job_id"], "log": job["log_tail"]})

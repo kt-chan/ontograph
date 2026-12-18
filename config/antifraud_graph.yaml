@@ -2,7 +2,7 @@
 migration:
   strategy: deterministic
   mode: automatic
-  source_db_type: mysql
+  DB_TYPE: mysql
   schema: onto
   ftm_model_path: ./models   # only Device.yaml
 

@@ -15,7 +15,7 @@ def test_antifraud_graph_yaml_has_mysql_ontology_tables():
     cfg_path = Path("config/antifraud_graph.yaml")
     data = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
 
-    assert data["migration"]["source_db_type"] == "mysql"
+    assert data["migration"]["DB_TYPE"] == "mysql"
     assert data["migration"]["schema"] == "onto"
 
     node_tables = {n["table"]: n["label"] for n in data["nodes"]}

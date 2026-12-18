@@ -1375,7 +1375,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Seed anti-fraud ontology tables.")
     parser.add_argument(
         "--engine",
-        default=os.getenv("SOURCE_DB_TYPE", "pg"),
+        default=os.getenv("DB_TYPE", "pg"),
         help="Database engine: 'pg' (default) or 'mysql'.",
     )
     parser.add_argument(

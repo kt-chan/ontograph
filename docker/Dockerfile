@@ -5,9 +5,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Install system tools, supervisor, and Memgraph dependencies
+# Install system tools, supervisor, PostgreSQL, MySQL/MariaDB, and Memgraph dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    postgresql \
     postgresql-client \
+    default-mysql-server \
     default-mysql-client \
     iputils-ping \
     vim-tiny \
@@ -18,6 +20,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     iproute2 \
     supervisor \
     ca-certificates \
+    && mkdir -p /var/run/mysqld /var/run/postgresql \
+    && chown -R mysql:mysql /var/run/mysqld \
+    && chown -R postgres:postgres /var/run/postgresql \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Memgraph from the official .deb package (distro-agnostic since v3.13)
@@ -41,8 +46,14 @@ RUN mkdir -p /etc/supervisor/conf.d/
 RUN mkdir -p /app/logs /app/exports
 RUN cp ./config/supervisord.conf /etc/supervisor/conf.d/supervisord.conf
 
-# Expose FastAPI port and Memgraph Bolt port
-EXPOSE 8000 8001 7687
+# Permssion settup for memgraph
+RUN chown -R memgraph:memgraph /var/lib/memgraph
+RUN chmod -R 755 /var/lib/memgraph
+RUN chown -R memgraph:memgraph /usr/lib/memgraph/query_modules
+RUN chmod -R 755 /usr/lib/memgraph/query_modules
+
+# Expose FastAPI (frontend/backend), Memgraph Bolt, PostgreSQL, and MySQL ports
+EXPOSE 8081 8082 7687 5432 3306
 
 # Start both Memgraph and Uvicorn via supervisor
 CMD ["supervisord", "-c", "/etc/supervisor/conf.d/supervisord.conf"]

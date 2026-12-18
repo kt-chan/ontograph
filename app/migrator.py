@@ -34,7 +34,7 @@ LOG_DIR.mkdir(parents=True, exist_ok=True)
 JOBS: dict[str, dict[str, Any]] = {}
 
 DEFAULT_GRAPH_CONFIG = Path("config/antifraud_graph.yaml")
-STRATEGY = "deterministic"  # passed to structured2graph
+STRATEGY = "deterministic"
 BATCH_SIZE = 2000  # rows per UNWIND batch
 MAX_TAIL_CHARS = 4000  # truncation window for tail bytes
 
@@ -84,17 +84,17 @@ def _load_yaml_config(config_path: Path) -> dict[str, Any]:
     return data
 
 
-def _resolve_source_db_type() -> str:
+def _resolve_DB_TYPE() -> str:
     """Resolve source RDBMS type ('postgresql' or 'mysql')."""
     raw = (
-        getattr(settings, "source_db_type", "")
-        or os.getenv("SOURCE_DB_TYPE", "postgresql")
+        getattr(settings, "DB_TYPE", "")
+        or os.getenv("DB_TYPE", "postgresql")
     ).strip().lower()
     if raw in ("pg", "postgres", "postgresql"):
         return "postgresql"
     if raw in ("mysql", "mariadb"):
         return "mysql"
-    raise ValueError(f"Unsupported SOURCE_DB_TYPE: {raw!r}")
+    raise ValueError(f"Unsupported DB_TYPE: {raw!r}")
 
 
 # ---------------------------------------------------------------------------
@@ -674,8 +674,8 @@ def _load_from_yaml_config(
         # -------- Load config and validate the top-level shape. --------
         cfg = _load_yaml_config(config_path)
         migration_cfg = cfg.get("migration") or {}
-        source_db_type = _resolve_source_db_type()
-        if source_db_type == "postgresql":
+        DB_TYPE = _resolve_DB_TYPE()
+        if DB_TYPE == "postgresql":
             schema = _validate_ident(
                 settings.DB_SCHEMA or "public",
                 "schema",
@@ -691,7 +691,7 @@ def _load_from_yaml_config(
         _append_log(
             log_path,
             tail_lines,
-            f"Loading graph snapshot from YAML '{config_path}' (db={source_db_type}, "
+            f"Loading graph snapshot from YAML '{config_path}' (db={DB_TYPE}, "
             f"schema='{schema}', nodes={len(node_specs)}, relationships={len(rel_specs)})",
         )
 
@@ -713,12 +713,12 @@ def _load_from_yaml_config(
         # -------- Read every needed table from RDBMS (PostgreSQL / MySQL). --------
         rows_by_table: dict[str, list[dict[str, Any]]] = {}
         # Connection context managers only commit/rollback — close explicitly.
-        db_conn = _connect_mysql() if source_db_type == "mysql" else _connect_pg()
+        db_conn = _connect_mysql() if DB_TYPE == "mysql" else _connect_pg()
         try:
             with db_conn.cursor() as cur:
                 for tbl in needed_tables:
                     rows_by_table[tbl] = _fetch_table_rows(
-                        cur, schema, tbl, db_type=source_db_type
+                        cur, schema, tbl, db_type=DB_TYPE
                     )
         finally:
             db_conn.close()

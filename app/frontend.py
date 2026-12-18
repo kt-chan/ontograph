@@ -12,6 +12,7 @@ from neo4j.graph import Node, Relationship
 from pydantic import BaseModel, Field
 from starlette.requests import Request
 
+from app.backend import QUERY_TEMPLATES
 from app.config import settings
 
 MEMGRAPH_URI = settings.memgraph_url
@@ -166,6 +167,11 @@ def health():
         raise HTTPException(
             status_code=503, detail=f"Memgraph unreachable: {exc}"
         ) from exc
+
+
+@app.get("/api/query-templates")
+def get_query_templates():
+    return QUERY_TEMPLATES
 
 
 @app.get("/api/graph")

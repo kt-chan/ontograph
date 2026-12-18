@@ -15,8 +15,8 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 
 class MigrateBody(BaseModel):
-    strategy: str = "deterministic"       # llm | deterministic
-    mode: str = "automatic"     # automatic | incremental
+    strategy: str = "deterministic"  # llm | deterministic
+    mode: str = "automatic"  # automatic | incremental
 
 
 class ReloadBody(BaseModel):
@@ -30,7 +30,9 @@ def _normalize_engine(raw: str) -> str:
         return "pg"
     if val in ("mysql", "innodb"):
         return "mysql"
-    raise HTTPException(400, f"Unsupported database engine: {raw!r} (expected 'pg' or 'mysql')")
+    raise HTTPException(
+        400, f"Unsupported database engine: {raw!r} (expected 'pg' or 'mysql')"
+    )
 
 
 SUBPROCESS_TIMEOUT_SECONDS = int(os.getenv("SUBPROCESS_TIMEOUT_SECONDS", "120"))
@@ -41,7 +43,11 @@ def reload_data(body: ReloadBody = ReloadBody()):
     raw_engine = body.engine or os.getenv("SOURCE_DB_TYPE", "postgresql")
     engine = _normalize_engine(raw_engine)
 
-    init_sql = BASE_DIR / "scripts" / ("init_mysql.sql" if engine == "mysql" else "init_pg.sql")
+    init_sql = (
+        BASE_DIR
+        / "scripts"
+        / ("init_mysql.sql" if engine == "mysql" else "init_pg.sql")
+    )
     seed_py = BASE_DIR / "scripts" / "seed.py"
 
     if not init_sql.exists():
@@ -56,13 +62,19 @@ def reload_data(body: ReloadBody = ReloadBody()):
             sql_res = subprocess.run(
                 [
                     "psql",
-                    "-v", "ON_ERROR_STOP=1",
-                    "-h", settings.postgres_host,
-                    "-p", str(settings.postgres_port),
-                    "-U", settings.postgres_user,
+                    "-v",
+                    "ON_ERROR_STOP=1",
+                    "-h",
+                    settings.postgres_host,
+                    "-p",
+                    str(settings.postgres_port),
+                    "-U",
+                    settings.postgres_user,
                     # Connect to the maintenance 'postgres' database so init.sql can drop/recreate the target DB.
-                    "-d", "postgres",
-                    "-f", str(init_sql),
+                    "-d",
+                    "postgres",
+                    "-f",
+                    str(init_sql),
                 ],
                 env=env,
                 cwd=str(BASE_DIR),
@@ -84,9 +96,12 @@ def reload_data(body: ReloadBody = ReloadBody()):
                 [
                     "mysql",
                     "--protocol=TCP",
-                    "-h", mysql_host,
-                    "-P", str(mysql_port),
-                    "-u", mysql_user,
+                    "-h",
+                    mysql_host,
+                    "-P",
+                    str(mysql_port),
+                    "-u",
+                    mysql_user,
                 ],
                 input=init_sql.read_text(),
                 env=env,
@@ -122,7 +137,11 @@ def reload_data(body: ReloadBody = ReloadBody()):
         if seed_res.returncode != 0:
             raise HTTPException(
                 500,
-                {"step": "seed.py", "stderr": seed_res.stderr, "stdout": seed_res.stdout},
+                {
+                    "step": "seed.py",
+                    "stderr": seed_res.stderr,
+                    "stdout": seed_res.stdout,
+                },
             )
         seed_output = seed_res.stdout
 
@@ -166,3 +185,69 @@ def migrate_status(job_id: str):
 @app.get("/schema")
 def schema():
     return get_schema()
+
+
+QUERY_TEMPLATES: dict[str, str] = {
+    "full": """MATCH (a:BankAccount)-[p:PAYMENT]-()
+                WITH a, count(p) AS tx_count, sum(toFloat(p.amount)) AS total_volume
+                ORDER BY total_volume DESC
+                LIMIT 3
+                MATCH (a)-[rel:PAYMENT]-(other:BankAccount)
+                RETURN a, rel, other;""",
+    "circular-src-dst": """MATCH path = (a:BankAccount)-[r:PAYMENT*3..5]->(a)
+            WHERE ALL(rel IN r WHERE rel.date = '2026-11-20')
+              AND ALL(rel IN r WHERE toFloat(rel.amount) % 1 = 0)
+            WITH a, path, nodes(path) AS ns, nodes(path)[1..-1] AS middle
+            WHERE NOT a IN middle
+              AND size(middle) = size(apoc.coll.toSet(middle))
+              AND a.accountNumber = apoc.coll.min([n IN ns[0..-1] | n.accountNumber])
+            RETURN path""",
+    "top-passthrough": """MATCH (src:BankAccount)-[in_p:PAYMENT]->(hub:BankAccount)
+            WHERE toFloat(in_p.amount) >= 30000
+            WITH hub,
+                collect(DISTINCT src) AS in_nodes,
+                collect(DISTINCT in_p) AS in_rels,
+                count(DISTINCT src) AS in_count
+            WHERE in_count >= 8
+
+            MATCH (hub)-[out_p:PAYMENT]->(dst:BankAccount)
+            WHERE toFloat(out_p.amount) >= 30000
+            WITH hub,
+                in_nodes,
+                in_rels,
+                in_count,
+                collect(DISTINCT dst) AS out_nodes,
+                collect(DISTINCT out_p) AS out_rels,
+                count(DISTINCT dst) AS out_count
+            WHERE out_count >= 8
+
+            RETURN hub, in_nodes, in_rels, out_nodes, out_rels;
+""",
+    "smurfing": """MATCH (src:BankAccount)-[p:PAYMENT]->(dst:BankAccount)
+              WHERE toFloat(p.amount) >= 40000
+                AND toFloat(p.amount) < 50000
+              WITH dst,
+                  collect(DISTINCT src) AS senders,
+                  collect(p) AS payments,
+                  count(DISTINCT src) AS unique_senders,
+                  count(p) AS tx_count
+              WHERE unique_senders >= 3
+                AND tx_count >= 10
+              RETURN dst, senders, payments;""",
+    "layer-chain": """MATCH path = (start:BankAccount)-[ps:PAYMENT*5..7]->(end:BankAccount)
+              WHERE toFloat(head(ps).amount) >= 40000
+                AND ALL(p IN ps WHERE toFloat(p.amount) >= 40000)
+                AND ALL(idx IN range(0, size(ps) - 2) WHERE
+                      toFloat(ps[idx + 1].amount) <= toFloat(ps[idx].amount)
+                      AND ps[idx + 1].date >= ps[idx].date
+                    )
+                AND ALL(n IN nodes(path) WHERE size([x IN nodes(path) WHERE x = n]) = 1)
+              RETURN path
+              LIMIT 10;
+""",
+}
+
+
+@app.get("/query-templates")
+def get_query_templates():
+    return QUERY_TEMPLATES

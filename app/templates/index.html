@@ -497,70 +497,18 @@ LIMIT 100</textarea>
       FraudAssessment: 5
     };
 
-    const QUERY_TEMPLATES = {
-      "full": `MATCH (a:BankAccount)-[p:PAYMENT]-()
-                WITH a, count(p) AS tx_count, sum(toFloat(p.amount)) AS total_volume
-                ORDER BY total_volume DESC
-                LIMIT 3
-                MATCH (a)-[rel:PAYMENT]-(other:BankAccount)
-                RETURN a, rel, other;`,
+    let QUERY_TEMPLATES = {};
 
-      "circular-src-dst": `MATCH path = (a:BankAccount)-[r:PAYMENT*3..5]->(a)
-            WHERE ALL(rel IN r WHERE rel.date = '2026-11-20')
-              AND ALL(rel IN r WHERE toFloat(rel.amount) % 1 = 0)
-            WITH a, path, nodes(path) AS ns, nodes(path)[1..-1] AS middle
-            WHERE NOT a IN middle
-              AND size(middle) = size(apoc.coll.toSet(middle))
-              AND a.accountNumber = apoc.coll.min([n IN ns[0..-1] | n.accountNumber])
-            RETURN path`,
-
-            "top-passthrough": `MATCH (src:BankAccount)-[in_p:PAYMENT]->(hub:BankAccount)
-            WHERE toFloat(in_p.amount) >= 30000
-            WITH hub,
-                collect(DISTINCT src) AS in_nodes,
-                collect(DISTINCT in_p) AS in_rels,
-                count(DISTINCT src) AS in_count
-            WHERE in_count >= 8
-
-            MATCH (hub)-[out_p:PAYMENT]->(dst:BankAccount)
-            WHERE toFloat(out_p.amount) >= 30000
-            WITH hub,
-                in_nodes,
-                in_rels,
-                in_count,
-                collect(DISTINCT dst) AS out_nodes,
-                collect(DISTINCT out_p) AS out_rels,
-                count(DISTINCT dst) AS out_count
-            WHERE out_count >= 8
-
-            RETURN hub, in_nodes, in_rels, out_nodes, out_rels;
-`,
-
-            // Case C: impossible_travel — outgoing transfers within 6 minutes across >= 3 distinct currencies
-            "smurfing": `MATCH (src:BankAccount)-[p:PAYMENT]->(dst:BankAccount)
-              WHERE toFloat(p.amount) >= 40000
-                AND toFloat(p.amount) < 50000
-              WITH dst,
-                  collect(DISTINCT src) AS senders,
-                  collect(p) AS payments,
-                  count(DISTINCT src) AS unique_senders,
-                  count(p) AS tx_count
-              WHERE unique_senders >= 3
-                AND tx_count >= 10
-              RETURN dst, senders, payments;`,
-
-            "layer-chain": `MATCH path = (start:BankAccount)-[ps:PAYMENT*5..7]->(end:BankAccount)
-              WHERE toFloat(head(ps).amount) >= 40000
-                AND ALL(p IN ps WHERE toFloat(p.amount) >= 40000)
-                AND ALL(idx IN range(0, size(ps) - 2) WHERE
-                      toFloat(ps[idx + 1].amount) <= toFloat(ps[idx].amount)
-                      AND ps[idx + 1].date >= ps[idx].date
-                    )
-                AND ALL(n IN nodes(path) WHERE size([x IN nodes(path) WHERE x = n]) = 1)
-              RETURN path
-              LIMIT 10;
-`
-    };
+    async function loadQueryTemplates() {
+      try {
+        const res = await fetch("/api/query-templates");
+        if (res.ok) {
+          QUERY_TEMPLATES = await res.json();
+        }
+      } catch (err) {
+        console.error("Failed to load query templates:", err);
+      }
+    }
 
     const nodesDS = new vis.DataSet([]);
     const edgesDS = new vis.DataSet([]);
@@ -887,6 +835,9 @@ LIMIT 100</textarea>
 
     async function runPresetCypher(key, btnEl = null) {
       setActiveQueryButton(btnEl);
+      if (!QUERY_TEMPLATES[key]) {
+        await loadQueryTemplates();
+      }
       populateCypherTextarea(key);
       const query = QUERY_TEMPLATES[key];
       if (!query) return;
@@ -947,6 +898,7 @@ LIMIT 100</textarea>
 
     applyTranslations();
     checkHealth();
+    loadQueryTemplates();
     loadFullGraph();
   </script>
 </body>
